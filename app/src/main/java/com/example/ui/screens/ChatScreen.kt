@@ -43,9 +43,12 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +98,9 @@ private data class QuickPromptItem(
 )
 
 private val QuickPrompts = listOf(
+    QuickPromptItem("🌐 Browser सर्च", "ब्राउज़र खोलकर आज का मौसम सर्च करो"),
+    QuickPromptItem("⏰ 5:00 AM अलार्म", "सुबह 5:00 के लिए अलार्म लगाना है"),
+    QuickPromptItem("▶ YouTube खोलो", "YouTube खोलो"),
     QuickPromptItem("✦ Idea", "आज के लिए एक क्रिएटर आइडिया बताओ"),
     QuickPromptItem("☼ Plan my day", "मेरे लिए आज की योजना बनाओ"),
     QuickPromptItem("⌁ Save memory", "मेरी एक बात याद रखो: मैं NIVA बना रहा हूँ"),
@@ -116,6 +123,10 @@ fun ChatScreen(
     micPermissionNeededForAutoListen: Boolean,
     memoriesCount: Int,
     openTasksCount: Int,
+    isAccessibilityEnabled: Boolean,
+    isAutomating: Boolean,
+    automationStatus: String?,
+    showAccessibilitySetupPrompt: Boolean,
     onSendMessage: (String) -> Unit,
     onToggleVoiceInput: () -> Unit,
     onToggleAutoListenAfterQuestion: (Boolean) -> Unit,
@@ -123,6 +134,10 @@ fun ChatScreen(
     onMicPermissionGrantedForAutoListen: () -> Unit,
     onSpeakMessage: (String) -> Unit,
     onStopSpeaking: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onDismissAccessibilityPrompt: () -> Unit,
+    onStopAutomation: () -> Unit,
+    onTestLiveCursor: () -> Unit,
     onOpenResearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onPermissionDenied: (String) -> Unit
@@ -130,6 +145,7 @@ fun ChatScreen(
     val context = LocalContext.current
     var inputText by rememberSaveable { mutableStateOf("") }
     var showHologramStage by rememberSaveable { mutableStateOf(true) }
+    var showCursorSetupDialog by rememberSaveable { mutableStateOf(false) }
     var pendingPermissionForAutoListen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -330,9 +346,12 @@ fun ChatScreen(
                             }
 
                             Text(
-                                text = "✦ $companionStatusText",
+                                text = when {
+                                    isAutomating && !automationStatus.isNullOrBlank() -> "✦ $automationStatus"
+                                    else -> "✦ $companionStatusText"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = if (isAutomating) NivaCyan else MaterialTheme.colorScheme.onSurface
                             )
 
                             Text(
@@ -495,6 +514,63 @@ fun ChatScreen(
                                     text = "नया टॉपिक पूछें",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                if (isAutomating) {
+                                    onStopAutomation()
+                                } else {
+                                    showCursorSetupDialog = true
+                                }
+                            },
+                            shape = CircleShape,
+                            color = when {
+                                isAutomating -> NivaPink.copy(alpha = 0.20f)
+                                isAccessibilityEnabled -> NivaGreen.copy(alpha = 0.16f)
+                                else -> NivaCyan.copy(alpha = 0.14f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isAutomating -> NivaPink
+                                    isAccessibilityEnabled -> NivaGreen.copy(alpha = 0.65f)
+                                    else -> NivaCyan.copy(alpha = 0.65f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("cursor_control_status_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isAutomating) Icons.Rounded.Stop else Icons.Rounded.Mouse,
+                                    contentDescription = "AI Cursor and phone control status",
+                                    tint = when {
+                                        isAutomating -> NivaPink
+                                        isAccessibilityEnabled -> NivaGreen
+                                        else -> NivaCyan
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        isAutomating -> "कर्सर रोकें"
+                                        isAccessibilityEnabled -> "कर्सर: सक्रिय"
+                                        else -> "कर्सर चालू करें"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = when {
+                                        isAutomating -> NivaPink
+                                        isAccessibilityEnabled -> NivaGreen
+                                        else -> NivaCyan
+                                    }
                                 )
                             }
                         }
@@ -701,6 +777,80 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (showCursorSetupDialog || showAccessibilitySetupPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                showCursorSetupDialog = false
+                onDismissAccessibilityPrompt()
+            },
+            title = {
+                Text(
+                    text = if (isAccessibilityEnabled) {
+                        "NIVA AI Cursor सक्रिय है"
+                    } else {
+                        "NIVA AI Cursor Control चालू करें"
+                    }
+                )
+            },
+            text = {
+                Text(
+                    text = if (isAccessibilityEnabled) {
+                        "कर्सर कंट्रोल चालू है! अब आप कह सकते हैं:\n• \"सुबह 5:00 के लिए अलार्म लगाओ\"\n• \"YouTube खोलो और लो-फाई म्यूजिक सर्च करो\"\n• \"Settings पर क्लिक करो\" या \"नीचे स्क्रॉल करो\""
+                    } else {
+                        "मोबाइल स्क्रीन पर लाइव कर्सर दिखाने, दूसरे ऐप्स में खुद क्लिक करने और अलार्म/सर्च जैसे काम पूरे करने के लिए Accessibility Settings में \"NIVA AI Cursor & Control\" को चालू करें।"
+                    }
+                )
+            },
+            confirmButton = {
+                if (isAccessibilityEnabled) {
+                    Button(
+                        onClick = {
+                            showCursorSetupDialog = false
+                            onTestLiveCursor()
+                        },
+                        modifier = Modifier.testTag("dialog_test_cursor_button")
+                    ) {
+                        Text("कर्सर टेस्ट करें")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            showCursorSetupDialog = false
+                            onOpenAccessibilitySettings()
+                        },
+                        modifier = Modifier.testTag("dialog_open_accessibility_button")
+                    ) {
+                        Text("Accessibility Settings खोलें")
+                    }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isAccessibilityEnabled) {
+                        TextButton(
+                            onClick = {
+                                showCursorSetupDialog = false
+                                onOpenAccessibilitySettings()
+                            },
+                            modifier = Modifier.testTag("dialog_open_accessibility_button")
+                        ) {
+                            Text("Settings")
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showCursorSetupDialog = false
+                            onDismissAccessibilityPrompt()
+                        },
+                        modifier = Modifier.testTag("dialog_dismiss_accessibility_button")
+                    ) {
+                        Text("बंद करें")
+                    }
+                }
+            }
+        )
     }
 }
 

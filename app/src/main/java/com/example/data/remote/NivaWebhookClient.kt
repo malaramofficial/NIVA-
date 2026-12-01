@@ -33,7 +33,10 @@ class NivaWebhookClient {
         recentConversation: List<NivaContextTurn>,
         memories: List<String>,
         openTasks: List<String>,
-        localTime: String
+        localTime: String,
+        cursorEnabled: Boolean = false,
+        installedApps: List<String> = emptyList(),
+        currentScreenSummary: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val payload = JSONObject().apply {
@@ -54,6 +57,20 @@ class NivaWebhookClient {
                 put("memories", JSONArray(memories))
                 put("openTasks", JSONArray(openTasks))
                 put("localTime", localTime)
+                put(
+                    "cursorCapabilities",
+                    JSONObject().apply {
+                        put("supported", true)
+                        put("accessibilityEnabled", cursorEnabled)
+                        put("tagFormat", "[[CURSOR: <goal>]]")
+                        if (installedApps.isNotEmpty()) {
+                            put("installedApps", JSONArray(installedApps.take(25)))
+                        }
+                        if (!currentScreenSummary.isNullOrBlank()) {
+                            put("currentScreen", currentScreenSummary.take(1_500))
+                        }
+                    }
+                )
             }
 
             val request = Request.Builder()
@@ -107,16 +124,34 @@ class NivaWebhookClient {
     }
 
     private fun extractFromJsonObject(obj: JSONObject): String {
+        val cursorGoal = listOf("cursorAction", "cursor_action", "deviceGoal")
+            .firstNotNullOfOrNull { key ->
+                obj.optString(key).trim().takeIf { it.isNotEmpty() }
+            }
         val keys = listOf("output", "text", "response", "message", "reply")
         for (key in keys) {
             if (!obj.has(key) || obj.isNull(key)) continue
             val value = obj.opt(key)
             when (value) {
-                is String -> if (value.isNotBlank()) return value.trim()
+                is String -> if (value.isNotBlank()) {
+                    val base = value.trim()
+                    return if (cursorGoal != null && !base.contains("[[CURSOR:", ignoreCase = true)) {
+                        "$base\n[[CURSOR: $cursorGoal]]"
+                    } else {
+                        base
+                    }
+                }
                 is JSONArray -> {
                     val first = value.optJSONObject(0)
                     val nested = first?.optString("text").orEmpty()
-                    if (nested.isNotBlank()) return nested.trim()
+                    if (nested.isNotBlank()) {
+                        val base = nested.trim()
+                        return if (cursorGoal != null && !base.contains("[[CURSOR:", ignoreCase = true)) {
+                            "$base\n[[CURSOR: $cursorGoal]]"
+                        } else {
+                            base
+                        }
+                    }
                 }
                 is JSONObject -> {
                     if (value.optBoolean("shouldSpeak", false)) {
@@ -125,6 +160,9 @@ class NivaWebhookClient {
                     }
                 }
             }
+        }
+        if (cursorGoal != null) {
+            return "[[CURSOR: $cursorGoal]]"
         }
         if (obj.has("shouldSpeak")) {
             return if (obj.optBoolean("shouldSpeak", false)) {

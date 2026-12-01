@@ -67,6 +67,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.auth.signOutUser
+import com.example.control.NivaDeviceController
 import com.example.data.local.LocalDevNivaStore
 import com.example.data.model.DEV_BYPASS_GOOGLE_SIGN_IN
 import com.example.data.model.UiState
@@ -167,6 +168,7 @@ private fun NivaAuthenticatedShell(
                     prefs = CompanionPreferences(app),
                     voiceManager = NivaVoiceManager(app),
                     notificationHelper = NivaNotificationHelper(app),
+                    deviceController = NivaDeviceController(app),
                     currentUserId = currentUserId
                 )
             }
@@ -198,6 +200,10 @@ private fun NivaAuthenticatedShell(
     val micPermissionNeededForAutoListen by viewModel.micPermissionNeededForAutoListen.collectAsStateWithLifecycle()
     val isGeneratingIdeas by viewModel.isGeneratingIdeas.collectAsStateWithLifecycle()
     val researchState by viewModel.researchState.collectAsStateWithLifecycle()
+    val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+    val isAutomating by viewModel.isAutomating.collectAsStateWithLifecycle()
+    val automationStatus by viewModel.automationStatus.collectAsStateWithLifecycle()
+    val showAccessibilitySetupPrompt by viewModel.showAccessibilitySetupPrompt.collectAsStateWithLifecycle()
 
     val memories = (memoriesState as? UiState.Success)?.data ?: emptyList()
     val tasks = (tasksState as? UiState.Success)?.data ?: emptyList()
@@ -340,6 +346,10 @@ private fun NivaAuthenticatedShell(
                                 micPermissionNeededForAutoListen = micPermissionNeededForAutoListen,
                                 memoriesCount = memories.size,
                                 openTasksCount = openTasks.size,
+                                isAccessibilityEnabled = isAccessibilityEnabled,
+                                isAutomating = isAutomating,
+                                automationStatus = automationStatus,
+                                showAccessibilitySetupPrompt = showAccessibilitySetupPrompt,
                                 onSendMessage = viewModel::sendChatMessage,
                                 onToggleVoiceInput = viewModel::toggleVoiceInput,
                                 onToggleAutoListenAfterQuestion = viewModel::setAutoListenAfterQuestion,
@@ -347,6 +357,10 @@ private fun NivaAuthenticatedShell(
                                 onMicPermissionGrantedForAutoListen = viewModel::onMicPermissionGrantedForAutoListen,
                                 onSpeakMessage = viewModel::speakMessage,
                                 onStopSpeaking = viewModel::stopSpeaking,
+                                onOpenAccessibilitySettings = viewModel::openCursorAccessibilitySettings,
+                                onDismissAccessibilityPrompt = viewModel::dismissAccessibilityPrompt,
+                                onStopAutomation = viewModel::stopDeviceAutomation,
+                                onTestLiveCursor = viewModel::testLiveCursor,
                                 onOpenResearch = { navController.navigate(NivaRoutes.RESEARCH) },
                                 onOpenSettings = { navController.navigate(NivaRoutes.SETTINGS) },
                                 onPermissionDenied = viewModel::notifyToast
@@ -397,6 +411,7 @@ private fun NivaAuthenticatedShell(
                             SettingsScreen(
                                 settings = settings,
                                 userEmail = userEmail,
+                                isAccessibilityEnabled = isAccessibilityEnabled,
                                 showBackButton = !isWideScreen,
                                 onBack = { navController.popBackStack() },
                                 onToggleVoiceReplies = viewModel::setVoiceRepliesEnabled,
@@ -405,6 +420,8 @@ private fun NivaAuthenticatedShell(
                                 onSaveIdleMinutes = viewModel::saveIdleMinutes,
                                 onSelectAiEngine = viewModel::setAiEngineMode,
                                 onSaveWebhookUrl = viewModel::setWebhookUrl,
+                                onOpenAccessibilitySettings = viewModel::openCursorAccessibilitySettings,
+                                onTestLiveCursor = viewModel::testLiveCursor,
                                 onClearData = viewModel::clearAllUserData,
                                 onSignOut = {
                                     viewModel.stopSpeaking()

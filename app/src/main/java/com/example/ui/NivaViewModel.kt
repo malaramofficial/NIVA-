@@ -18,9 +18,14 @@ import com.example.data.remote.NivaContextTurn
 import com.example.data.repository.ChatStreamEvent
 import com.example.data.repository.NivaAiRepository
 import com.example.data.repository.NivaDataRepository
+import com.example.control.DeviceCommand
+import com.example.control.NivaAccessibilityService
+import com.example.control.NivaAiCursorRouter
+import com.example.control.NivaDeviceController
 import com.example.notifications.NivaNotificationHelper
 import com.example.voice.NivaVoiceManager
 import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +51,7 @@ class NivaViewModel(
     private val prefs: CompanionPreferences,
     private val voiceManager: NivaVoiceManager,
     private val notificationHelper: NivaNotificationHelper,
+    private val deviceController: NivaDeviceController,
     private val currentUserId: String
 ) : ViewModel() {
 
@@ -124,6 +130,14 @@ class NivaViewModel(
 
     val isListening: StateFlow<Boolean> = voiceManager.isListening
     val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
+    val isAccessibilityEnabled: StateFlow<Boolean> = NivaAccessibilityService.isConnected
+    val isAutomating: StateFlow<Boolean> = deviceController.isAutomating
+    val automationStatus: StateFlow<String?> = deviceController.automationStatus
+
+    private val _showAccessibilitySetupPrompt = MutableStateFlow(false)
+    val showAccessibilitySetupPrompt: StateFlow<Boolean> = _showAccessibilitySetupPrompt.asStateFlow()
+
+    private var activeAutomationJob: Job? = null
 
     val presence: StateFlow<CompanionPresence> = combine(
         isListening,
@@ -176,6 +190,12 @@ class NivaViewModel(
                         )
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            NivaAccessibilityService.stopRequestedEvents.collect {
+                stopDeviceAutomation()
+                _toastEvents.tryEmit("कर्सर कंट्रोल रोका गया")
             }
         }
         startProactiveLoop()
@@ -289,6 +309,27 @@ class NivaViewModel(
 
             try {
                 val currentSettings = settings.value
+                val recentHistory = buildRecentConversation()
+                val instantCmd = deviceController.detectCommand(text)
+                val routedResult = if (instantCmd == null) {
+                    deviceController.resolveWithAiCursor(text, recentHistory)
+                } else {
+                    null
+                }
+                val deviceCmd = instantCmd ?: routedResult?.command
+
+                if (deviceCmd != null) {
+                    _streamingReply.value = null
+                    val ackText = routedResult?.preSpokenHindi
+                    _companionStatusText.value = ackText ?: "AI कर्सर कमांड चला रही हूँ…"
+                    executeDeviceCommandTracked(
+                        command = deviceCmd,
+                        voiceEnabled = currentSettings.voiceRepliesEnabled,
+                        preAckText = ackText
+                    )
+                    return@launch
+                }
+
                 val sid = currentSettings.sessionId.ifBlank { prefs.ensureSessionId() }
                 var finalText = ""
                 var sourceNote = "NIVA · Gemini AI"
@@ -298,10 +339,13 @@ class NivaViewModel(
                     engineMode = currentSettings.aiEngineMode,
                     webhookUrl = currentSettings.webhookUrl,
                     sessionId = sid,
-                    recentConversation = buildRecentConversation(),
+                    recentConversation = recentHistory,
                     memories = currentMemoriesList().take(30).map { it.text },
                     openTasks = currentOpenTasksList().take(15).map { it.text },
-                    localTime = formattedLocalTime()
+                    localTime = formattedLocalTime(),
+                    cursorEnabled = isAccessibilityEnabled.value,
+                    installedApps = deviceController.getInstalledAppLabels(),
+                    currentScreenSummary = deviceController.currentScreenSummaryForAi()
                 ).collect { event ->
                     when (event) {
                         is ChatStreamEvent.Partial -> _streamingReply.value = event.accumulatedText
@@ -314,16 +358,30 @@ class NivaViewModel(
 
                 _streamingReply.value = null
                 if (finalText.isNotBlank()) {
-                    dataRepo.addMessage(sender = "ai", text = finalText, note = sourceNote)
-                    _companionStatusText.value = "बातचीत जारी है"
+                    val (cleanReply, aiCursorGoal) = NivaAiCursorRouter.extractCursorGoalTag(finalText)
+                    if (cleanReply.isNotBlank()) {
+                        dataRepo.addMessage(sender = "ai", text = cleanReply, note = sourceNote)
+                    }
                     lastActivityMs = System.currentTimeMillis()
-                    if (currentSettings.voiceRepliesEnabled) {
-                        speakWithAutoListen(
-                            text = finalText,
-                            isProactiveQuestion = false
+
+                    if (!aiCursorGoal.isNullOrBlank()) {
+                        val aiCmd = NivaDeviceController.detectCommand(aiCursorGoal)
+                            ?: DeviceCommand.AutonomousUiGoal(aiCursorGoal)
+                        executeDeviceCommandTracked(
+                            command = aiCmd,
+                            voiceEnabled = currentSettings.voiceRepliesEnabled,
+                            preAckText = cleanReply.takeIf { it.isNotBlank() }
                         )
-                    } else if (looksLikeQuestion(finalText)) {
-                        _awaitingVoiceReply.value = true
+                    } else {
+                        _companionStatusText.value = "बातचीत जारी है"
+                        if (currentSettings.voiceRepliesEnabled) {
+                            speakWithAutoListen(
+                                text = cleanReply,
+                                isProactiveQuestion = false
+                            )
+                        } else if (looksLikeQuestion(cleanReply)) {
+                            _awaitingVoiceReply.value = true
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -617,6 +675,74 @@ class NivaViewModel(
 
     fun notifyToast(message: String) {
         _toastEvents.tryEmit(message)
+    }
+
+    fun openCursorAccessibilitySettings() {
+        _showAccessibilitySetupPrompt.value = false
+        deviceController.openAccessibilitySettings()
+    }
+
+    fun dismissAccessibilityPrompt() {
+        _showAccessibilitySetupPrompt.value = false
+    }
+
+    fun stopDeviceAutomation() {
+        deviceController.requestStopAutomation()
+        activeAutomationJob?.cancel()
+        activeAutomationJob = null
+        _companionStatusText.value = "कर्सर कंट्रोल रोका गया"
+    }
+
+    fun testLiveCursor() {
+        if (!isAccessibilityEnabled.value) {
+            _showAccessibilitySetupPrompt.value = true
+            return
+        }
+        viewModelScope.launch {
+            val ok = deviceController.runCursorDemo()
+            if (ok) {
+                _toastEvents.tryEmit("AI कर्सर बिल्कुल सही काम कर रहा है!")
+            } else {
+                _showAccessibilitySetupPrompt.value = true
+            }
+        }
+    }
+
+    private suspend fun executeDeviceCommandTracked(
+        command: DeviceCommand,
+        voiceEnabled: Boolean,
+        preAckText: String? = null
+    ) {
+        if (voiceEnabled && !preAckText.isNullOrBlank()) {
+            voiceManager.speak(text = preAckText)
+        }
+        val job = viewModelScope.launch {
+            val result = deviceController.executeCommand(command)
+            dataRepo.addMessage(
+                sender = "ai",
+                text = result.replyText,
+                note = "NIVA · AI Cursor"
+            )
+            _companionStatusText.value = "कमांड पूरी हुई"
+            lastActivityMs = System.currentTimeMillis()
+            if (result.needsAccessibilityPrompt) {
+                _showAccessibilitySetupPrompt.value = true
+            }
+            if (voiceEnabled) {
+                speakWithAutoListen(
+                    text = result.replyText,
+                    isProactiveQuestion = false
+                )
+            }
+        }
+        activeAutomationJob = job
+        try {
+            job.join()
+        } finally {
+            if (activeAutomationJob === job) {
+                activeAutomationJob = null
+            }
+        }
     }
 
     private fun pickNextProactiveTopic(

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +67,7 @@ private val IdlePresetMinutes = listOf(1, 2, 4, 15, 30, 60)
 fun SettingsScreen(
     settings: CompanionSettings,
     userEmail: String?,
+    isAccessibilityEnabled: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onToggleVoiceReplies: (Boolean) -> Unit,
@@ -74,6 +76,8 @@ fun SettingsScreen(
     onSaveIdleMinutes: (Int) -> Unit,
     onSelectAiEngine: (AiEngineMode) -> Unit,
     onSaveWebhookUrl: (String) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onTestLiveCursor: () -> Unit,
     onClearData: () -> Unit,
     onSignOut: () -> Unit,
     onToast: (String) -> Unit
@@ -155,6 +159,60 @@ fun SettingsScreen(
                         onCheckedChange = onToggleVoiceReplies,
                         modifier = Modifier.testTag("voice_replies_switch")
                     )
+                }
+            }
+        }
+
+        // Cursor & Device Control (Accessibility)
+        item {
+            NivaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "AI Cursor & Phone Control",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isAccessibilityEnabled) {
+                            "स्थिति: सक्रिय — NIVA स्क्रीन पर कर्सर से क्लिक कर सकती है"
+                        } else {
+                            "स्थिति: बंद — कर्सर कंट्रोल के लिए चालू करें"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isAccessibilityEnabled) NivaGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "उदाहरण: \"सुबह 5:00 के लिए अलार्म लगाओ\", \"YouTube खोलो और लो-फाई संगीत सर्च करो\", \"नीचे स्क्रॉल करो\", \"बैक जाओ\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenAccessibilitySettings,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_accessibility_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mouse,
+                            contentDescription = "Open Accessibility Settings for AI Cursor"
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isAccessibilityEnabled) "Accessibility Settings देखें" else "Accessibility Settings खोलें")
+                    }
+                    if (isAccessibilityEnabled) {
+                        OutlinedButton(
+                            onClick = onTestLiveCursor,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_test_cursor_button")
+                        ) {
+                            Text("लाइव कर्सर टेस्ट करें")
+                        }
+                    }
                 }
             }
         }

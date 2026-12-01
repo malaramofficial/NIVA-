@@ -33,9 +33,10 @@ class NivaAiRepository(
             systemInstruction = content {
                 text(
                     """
-                    You are NIVA, a warm, perceptive, bilingual (Hindi + English / Hinglish) personal AI companion.
+                    You are NIVA, a warm, perceptive, bilingual (Hindi + English / Hinglish) personal AI companion with an integrated Android AI Cursor & Phone Control engine.
                     - Match the user's language naturally: reply in natural Hindi (Devanagari) when spoken to in Hindi, Hinglish when mixed, or crisp English when spoken to in English.
                     - Remember the user's provided memories, open tasks, and recent conversation to give grounded, helpful, actionable advice.
+                    - IMPORTANT DEVICE CONTROL ABILITY: You CAN control this Android phone via NIVA's live AI Cursor! Never claim you cannot open apps/browsers, set alarms, or control the screen. Whenever the user wants you to open an app/browser, search something on the phone, set an alarm/timer, click/tap/type/scroll, or act on the screen, include `[[CURSOR: <clear concrete action goal>]]` at the end of your reply and NIVA's cursor will immediately execute it.
                     - Keep replies concise, encouraging, and structured for mobile reading.
                     """.trimIndent()
                 )
@@ -103,7 +104,10 @@ class NivaAiRepository(
         recentConversation: List<NivaContextTurn>,
         memories: List<String>,
         openTasks: List<String>,
-        localTime: String
+        localTime: String,
+        cursorEnabled: Boolean = false,
+        installedApps: List<String> = emptyList(),
+        currentScreenSummary: String? = null
     ): Flow<ChatStreamEvent> = flow {
         when (engineMode) {
             AiEngineMode.N8N_WEBHOOK -> {
@@ -116,7 +120,10 @@ class NivaAiRepository(
                         recentConversation = recentConversation,
                         memories = memories,
                         openTasks = openTasks,
-                        localTime = localTime
+                        localTime = localTime,
+                        cursorEnabled = cursorEnabled,
+                        installedApps = installedApps,
+                        currentScreenSummary = currentScreenSummary
                     )
                 }
                 val reply = res.getOrThrow()
@@ -134,7 +141,10 @@ class NivaAiRepository(
                             recentConversation = recentConversation,
                             memories = memories,
                             openTasks = openTasks,
-                            localTime = localTime
+                            localTime = localTime,
+                            cursorEnabled = cursorEnabled,
+                            installedApps = installedApps,
+                            currentScreenSummary = currentScreenSummary
                         )
                     }
                 } catch (e: CancellationException) {
@@ -153,6 +163,9 @@ class NivaAiRepository(
                         memories = memories,
                         openTasks = openTasks,
                         localTime = localTime,
+                        cursorEnabled = cursorEnabled,
+                        installedApps = installedApps,
+                        currentScreenSummary = currentScreenSummary,
                         sourceNote = "NIVA · Gemini AI"
                     ).collect { emit(it) }
                 }
@@ -165,6 +178,9 @@ class NivaAiRepository(
                     memories = memories,
                     openTasks = openTasks,
                     localTime = localTime,
+                    cursorEnabled = cursorEnabled,
+                    installedApps = installedApps,
+                    currentScreenSummary = currentScreenSummary,
                     sourceNote = "NIVA · Gemini AI"
                 ).collect { emit(it) }
             }
@@ -177,6 +193,9 @@ class NivaAiRepository(
         memories: List<String>,
         openTasks: List<String>,
         localTime: String,
+        cursorEnabled: Boolean = false,
+        installedApps: List<String> = emptyList(),
+        currentScreenSummary: String? = null,
         sourceNote: String
     ): Flow<ChatStreamEvent> = flow {
         val prompt = buildContextPrompt(
@@ -184,7 +203,10 @@ class NivaAiRepository(
             recentConversation = recentConversation,
             memories = memories,
             openTasks = openTasks,
-            localTime = localTime
+            localTime = localTime,
+            cursorEnabled = cursorEnabled,
+            installedApps = installedApps,
+            currentScreenSummary = currentScreenSummary
         )
         val accumulated = StringBuilder()
         try {
@@ -445,9 +467,20 @@ class NivaAiRepository(
         recentConversation: List<NivaContextTurn>,
         memories: List<String>,
         openTasks: List<String>,
-        localTime: String
+        localTime: String,
+        cursorEnabled: Boolean = false,
+        installedApps: List<String> = emptyList(),
+        currentScreenSummary: String? = null
     ): String = buildString {
         appendLine("Local time: $localTime")
+        appendLine("AI Cursor status: ${if (cursorEnabled) "ENABLED (can tap, type, scroll, open apps)" else "NOT ENABLED YET"}")
+        if (installedApps.isNotEmpty()) {
+            appendLine("Installed apps sample: ${installedApps.take(25).joinToString(", ")}")
+        }
+        if (!currentScreenSummary.isNullOrBlank()) {
+            appendLine("Current visible screen UI:")
+            appendLine(currentScreenSummary.take(1_200))
+        }
         if (memories.isNotEmpty()) {
             appendLine("Saved memories:")
             memories.take(20).forEach { appendLine("- $it") }

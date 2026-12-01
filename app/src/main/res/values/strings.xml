@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">NIVA</string>
+    <string name="accessibility_service_label">NIVA AI Cursor &amp; Control</string>
+    <string name="accessibility_service_description">आपकी कमांड पर NIVA स्क्रीन पर कर्सर दिखाकर बटन क्लिक करती है, स्क्रॉल करती है और अलार्म लगाने या ऐप्स चलाने जैसे काम अपने आप पूरा करती है।</string>
 </resources>
