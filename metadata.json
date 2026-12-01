@@ -1,0 +1,6 @@
+{
+  "name": "NIVA",
+  "description": "Proactive AI companion with bilingual Hindi/English chat, voice replies, memory vault, tasks, creator studio, research desk, and daily briefings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
