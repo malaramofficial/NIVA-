@@ -1,7 +1,6 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.R
 import com.example.data.local.LocalDevNivaStore
 import com.example.data.model.CreatorIdea
 import com.example.data.model.DEV_BYPASS_GOOGLE_SIGN_IN
@@ -32,9 +31,24 @@ class NivaDataRepository(
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ),
+        db = run {
+            val appContext = context.applicationContext
+            val databaseIdRes = appContext.resources.getIdentifier(
+                "firestore_database_id",
+                "string",
+                appContext.packageName
+            )
+            val databaseId = if (databaseIdRes != 0) {
+                appContext.getString(databaseIdRes).trim()
+            } else {
+                ""
+            }
+            if (databaseId.isBlank() || databaseId == "(default)") {
+                FirebaseFirestore.getInstance()
+            } else {
+                FirebaseFirestore.getInstance(databaseId)
+            }
+        },
         localStore = LocalDevNivaStore(context.applicationContext)
     )
 
