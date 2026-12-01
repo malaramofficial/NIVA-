@@ -19,6 +19,7 @@ import com.example.data.repository.ChatStreamEvent
 import com.example.data.repository.NivaAiRepository
 import com.example.data.repository.NivaDataRepository
 import com.example.control.DeviceCommand
+import com.example.control.DeviceExecutionResult
 import com.example.control.NivaAccessibilityService
 import com.example.control.NivaAiCursorRouter
 import com.example.control.NivaDeviceController
@@ -310,22 +311,23 @@ class NivaViewModel(
             try {
                 val currentSettings = settings.value
                 val recentHistory = buildRecentConversation()
-                val instantCmd = deviceController.detectCommand(text)
-                val routedResult = if (instantCmd == null) {
-                    deviceController.resolveWithAiCursor(text, recentHistory)
-                } else {
-                    null
+                val detectedCmd = deviceController.detectCommand(text)
+                // App launches and multi-step searches go through the selected AI engine (n8n/Gemini),
+                // which returns the [[CURSOR: ...]] handoff consumed below. Keep deterministic
+                // system actions local so alarms, timers and navigation remain fast.
+                val instantCmd = when (detectedCmd) {
+                    is DeviceCommand.OpenAppAndAct,
+                    is DeviceCommand.AutonomousUiGoal -> null
+                    else -> detectedCmd
                 }
-                val deviceCmd = instantCmd ?: routedResult?.command
+                val deviceCmd = instantCmd
 
                 if (deviceCmd != null) {
                     _streamingReply.value = null
-                    val ackText = routedResult?.preSpokenHindi
-                    _companionStatusText.value = ackText ?: "AI कर्सर कमांड चला रही हूँ…"
+                    _companionStatusText.value = "डिवाइस कमांड चला रही हूँ…"
                     executeDeviceCommandTracked(
                         command = deviceCmd,
-                        voiceEnabled = currentSettings.voiceRepliesEnabled,
-                        preAckText = ackText
+                        voiceEnabled = currentSettings.voiceRepliesEnabled
                     )
                     return@launch
                 }
@@ -365,13 +367,80 @@ class NivaViewModel(
                     lastActivityMs = System.currentTimeMillis()
 
                     if (!aiCursorGoal.isNullOrBlank()) {
-                        val aiCmd = NivaDeviceController.detectCommand(aiCursorGoal)
-                            ?: DeviceCommand.AutonomousUiGoal(aiCursorGoal)
-                        executeDeviceCommandTracked(
-                            command = aiCmd,
-                            voiceEnabled = currentSettings.voiceRepliesEnabled,
-                            preAckText = cleanReply.takeIf { it.isNotBlank() }
-                        )
+                        var nextGoal: String? = aiCursorGoal
+                        var finalAnswer = ""
+                        var actionCount = 0
+                        while (!nextGoal.isNullOrBlank() && actionCount < 3) {
+                            val actionGoal = nextGoal
+                            val actionCommand = NivaDeviceController.detectCommand(actionGoal)
+                                ?: DeviceCommand.AutonomousUiGoal(actionGoal)
+                            val execution = executeDeviceCommandTracked(
+                                command = actionCommand,
+                                voiceEnabled = false
+                            )
+                            val screenAfterAction = deviceController.currentScreenSummaryForAi()
+                                ?: "स्क्रीन से पढ़ने योग्य टेक्स्ट उपलब्ध नहीं है।"
+                            val observation = buildString {
+                                appendLine("PHONE_ACTION_OBSERVATION")
+                                appendLine("User's original request: $text")
+                                appendLine("Previous cursor goal: $actionGoal")
+                                appendLine("Device execution result: ${execution.replyText}")
+                                appendLine("Visible screen after execution:")
+                                appendLine(screenAfterAction)
+                                appendLine("Use the observed screen content to answer the original request. If another phone action is necessary, append one [[CURSOR: ...]] tag. Never invent unseen screen content.")
+                            }
+                            var followupText = ""
+                            var followupSource = "NIVA · n8n AI"
+                            aiRepo.streamChatReply(
+                                userMessage = observation,
+                                engineMode = currentSettings.aiEngineMode,
+                                webhookUrl = currentSettings.webhookUrl,
+                                sessionId = sid,
+                                recentConversation = buildRecentConversation() + NivaContextTurn(
+                                    role = "user",
+                                    content = observation
+                                ),
+                                memories = currentMemoriesList().take(30).map { it.text },
+                                openTasks = currentOpenTasksList().take(15).map { it.text },
+                                localTime = formattedLocalTime(),
+                                cursorEnabled = isAccessibilityEnabled.value,
+                                installedApps = deviceController.getInstalledAppLabels(),
+                                currentScreenSummary = screenAfterAction
+                            ).collect { event ->
+                                if (event is ChatStreamEvent.Completed) {
+                                    followupText = event.finalText
+                                    followupSource = event.sourceNote
+                                }
+                            }
+                            if (followupText.isBlank()) {
+                                finalAnswer = execution.replyText
+                                nextGoal = null
+                            } else {
+                                val (answerText, followupGoal) =
+                                    NivaAiCursorRouter.extractCursorGoalTag(followupText)
+                                if (answerText.isNotBlank()) {
+                                    dataRepo.addMessage(
+                                        sender = "ai",
+                                        text = answerText,
+                                        note = followupSource
+                                    )
+                                    finalAnswer = answerText
+                                } else {
+                                    finalAnswer = execution.replyText
+                                }
+                                nextGoal = followupGoal?.takeIf { it.isNotBlank() }
+                            }
+                            actionCount++
+                        }
+                        if (!nextGoal.isNullOrBlank()) {
+                            finalAnswer = "मैंने कुछ कदम पूरे कर लिए हैं, लेकिन आगे के लिए और स्क्रीन जाँच की ज़रूरत है।"
+                        }
+                        _companionStatusText.value = "बातचीत जारी है"
+                        if (currentSettings.voiceRepliesEnabled && finalAnswer.isNotBlank()) {
+                            speakWithAutoListen(finalAnswer, isProactiveQuestion = false)
+                        } else if (finalAnswer.isNotBlank() && looksLikeQuestion(finalAnswer)) {
+                            _awaitingVoiceReply.value = true
+                        }
                     } else {
                         _companionStatusText.value = "बातचीत जारी है"
                         if (currentSettings.voiceRepliesEnabled) {
@@ -712,12 +781,17 @@ class NivaViewModel(
         command: DeviceCommand,
         voiceEnabled: Boolean,
         preAckText: String? = null
-    ) {
+    ): DeviceExecutionResult {
         if (voiceEnabled && !preAckText.isNullOrBlank()) {
             voiceManager.speak(text = preAckText)
         }
+        var executionResult = DeviceExecutionResult(
+            handled = false,
+            replyText = "डिवाइस कमांड पूरी होने की पुष्टि नहीं मिली।"
+        )
         val job = viewModelScope.launch {
             val result = deviceController.executeCommand(command)
+            executionResult = result
             dataRepo.addMessage(
                 sender = "ai",
                 text = result.replyText,
@@ -743,6 +817,7 @@ class NivaViewModel(
                 activeAutomationJob = null
             }
         }
+        return executionResult
     }
 
     private fun pickNextProactiveTopic(
