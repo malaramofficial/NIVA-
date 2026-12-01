@@ -499,6 +499,7 @@ class NivaVoiceManager(context: Context) {
             }
             stopSpeakingInternal(abandonFocus = true)
             try {
+                speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
                     setRecognitionListener(object : RecognitionListener {
@@ -569,11 +570,12 @@ class NivaVoiceManager(context: Context) {
 
     fun stopListening() {
         mainHandler.post {
-            try {
-                speechRecognizer?.stopListening()
-                _isListening.value = false
-            } catch (_: Exception) {
-            }
+            // stopListening() may still deliver a final onResults callback. A user-requested
+            // stop must discard that partial utterance instead of unexpectedly sending it.
+            runCatching { speechRecognizer?.cancel() }
+            runCatching { speechRecognizer?.destroy() }
+            speechRecognizer = null
+            _isListening.value = false
         }
     }
 
@@ -581,8 +583,10 @@ class NivaVoiceManager(context: Context) {
         mainHandler.post {
             stopSpeakingInternal(abandonFocus = true)
             runCatching {
+                speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
                 speechRecognizer = null
+                _isListening.value = false
                 tts?.shutdown()
                 tts = null
                 ttsReady = false

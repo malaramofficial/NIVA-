@@ -51,7 +51,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -66,7 +65,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.auth.signOutUser
 import com.example.control.NivaDeviceController
 import com.example.data.local.LocalDevNivaStore
 import com.example.data.model.DEV_BYPASS_GOOGLE_SIGN_IN
@@ -87,9 +85,6 @@ import com.example.ui.screens.TasksScreen
 import com.example.ui.theme.NivaPanel
 import com.example.ui.theme.NivaViolet
 import com.example.voice.NivaVoiceManager
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 
 object NivaRoutes {
     const val CHAT = "chat"
@@ -123,31 +118,10 @@ private val RailNavItems = PrimaryBottomNavItems + listOf(
 
 @Composable
 fun AppContent() {
-    if (DEV_BYPASS_GOOGLE_SIGN_IN) {
-        NivaAuthenticatedShell(
-            currentUserId = LocalDevNivaStore.DEV_USER_ID,
-            userEmail = null
-        )
-        return
-    }
-
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    val activeUserId = currentUser?.uid ?: LocalDevNivaStore.DEV_USER_ID
-    key(activeUserId) {
-        NivaAuthenticatedShell(
-            currentUserId = activeUserId,
-            userEmail = currentUser?.email
-        )
-    }
+    NivaAuthenticatedShell(
+        currentUserId = LocalDevNivaStore.DEV_USER_ID,
+        userEmail = null
+    )
 }
 
 @Composable
@@ -175,11 +149,6 @@ private fun NivaAuthenticatedShell(
         }
     )
 
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(DEV_BYPASS_GOOGLE_SIGN_IN) {
-        if (DEV_BYPASS_GOOGLE_SIGN_IN) null else CredentialManager.create(context)
-    }
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -423,10 +392,7 @@ private fun NivaAuthenticatedShell(
                                 onOpenAccessibilitySettings = viewModel::openCursorAccessibilitySettings,
                                 onTestLiveCursor = viewModel::testLiveCursor,
                                 onClearData = viewModel::clearAllUserData,
-                                onSignOut = {
-                                    viewModel.stopSpeaking()
-                                    credentialManager?.let { cm -> signOutUser(cm, scope) }
-                                },
+                                onSignOut = { viewModel.stopSpeaking() },
                                 onToast = viewModel::notifyToast
                             )
                         }
