@@ -1,15 +1,17 @@
 package com.example.data.remote
 
 import android.util.Log
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.cancellation.CancellationException
 
 data class NivaContextTurn(
     val role: String,
@@ -37,8 +39,8 @@ class NivaWebhookClient {
         cursorEnabled: Boolean = false,
         installedApps: List<String> = emptyList(),
         currentScreenSummary: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
-        try {
+    ): Result<String> {
+        return try {
             val payload = JSONObject().apply {
                 put("message", message)
                 put("sessionId", sessionId)
@@ -79,20 +81,42 @@ class NivaWebhookClient {
                 .header("Content-Type", "application/json")
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Webhook HTTP ${response.code}")
-                    )
-                }
-                val extracted = extractReply(body)
-                if (extracted.isBlank()) {
-                    Result.failure(IllegalStateException("Webhook returned an empty response"))
-                } else {
-                    Result.success(extracted)
-                }
+            suspendCancellableCoroutine { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: IOException) {
+                        if (continuation.isActive) {
+                            continuation.resume(Result.failure(e))
+                        }
+                    }
+
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        val result = try {
+                            response.use {
+                                val body = it.body?.string().orEmpty()
+                                if (!it.isSuccessful) {
+                                    Result.failure(IllegalStateException("Webhook HTTP ${it.code}"))
+                                } else {
+                                    val extracted = extractReply(body)
+                                    if (extracted.isBlank()) {
+                                        Result.failure(IllegalStateException("Webhook returned an empty response"))
+                                    } else {
+                                        Result.success(extracted)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                        if (continuation.isActive) {
+                            continuation.resume(result)
+                        }
+                    }
+                })
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "n8n webhook call failed", e)
             Result.failure(e)
@@ -124,6 +148,14 @@ class NivaWebhookClient {
     }
 
     private fun extractFromJsonObject(obj: JSONObject): String {
+        // A negative shouldSpeak decision must win over any accompanying output/message field.
+        if (obj.has("shouldSpeak") && !obj.optBoolean("shouldSpeak", false)) {
+            return "SKIP"
+        }
+        if (obj.optBoolean("shouldSpeak", false)) {
+            val proactiveMessage = obj.optString("message").trim()
+            if (proactiveMessage.isNotBlank()) return "SPEAK: $proactiveMessage"
+        }
         val cursorGoal = listOf("cursorAction", "cursor_action", "deviceGoal")
             .firstNotNullOfOrNull { key ->
                 obj.optString(key).trim().takeIf { it.isNotEmpty() }
@@ -163,14 +195,6 @@ class NivaWebhookClient {
         }
         if (cursorGoal != null) {
             return "[[CURSOR: $cursorGoal]]"
-        }
-        if (obj.has("shouldSpeak")) {
-            return if (obj.optBoolean("shouldSpeak", false)) {
-                val msg = obj.optString("message").trim()
-                if (msg.isNotBlank()) "SPEAK: $msg" else "SKIP"
-            } else {
-                "SKIP"
-            }
         }
         return ""
     }
