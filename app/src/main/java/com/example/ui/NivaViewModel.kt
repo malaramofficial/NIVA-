@@ -371,7 +371,7 @@ class NivaViewModel(
                         var finalAnswer = ""
                         var actionCount = 0
                         while (!nextGoal.isNullOrBlank() && actionCount < 3) {
-                            val actionGoal = nextGoal
+                            val actionGoal = nextGoal ?: break
                             val actionCommand = NivaDeviceController.detectCommand(actionGoal)
                                 ?: DeviceCommand.AutonomousUiGoal(actionGoal)
                             val execution = executeDeviceCommandTracked(
