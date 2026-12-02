@@ -200,16 +200,21 @@ class NivaDeviceController(
                 true
             }.getOrDefault(false)
 
-            return if (guaranteed || clockLaunched) {
+            return if (guaranteed) {
                 service.updateOverlayStatus("$formattedTime का अलार्म सेट!")
                 DeviceExecutionResult(
                     handled = true,
                     replyText = "$formattedTime का अलार्म सेट कर दिया गया है।"
                 )
             } else {
+                service.updateOverlayStatus("अलार्म सेट होने की पुष्टि नहीं हुई")
                 DeviceExecutionResult(
                     handled = true,
-                    replyText = "घड़ी ऐप नहीं मिल पाई। कृपया अपने फोन में Clock ऐप जांचें।"
+                    replyText = if (clockLaunched) {
+                        "Clock ऐप खुल गई, लेकिन Android ने अलार्म सेट होने की पुष्टि नहीं की। कृपया Clock ऐप में समय जाँचें।"
+                    } else {
+                        "घड़ी ऐप नहीं मिल पाई और अलार्म सेट नहीं हुआ। कृपया अपने फोन में Clock ऐप जांचें।"
+                    }
                 )
             }
         } else {
