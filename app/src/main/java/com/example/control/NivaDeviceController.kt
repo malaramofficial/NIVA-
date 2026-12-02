@@ -371,7 +371,7 @@ class NivaDeviceController(
         val (ok, _) = service.typeIntoElement(
             element = editable,
             text = cmd.text,
-            submitSearch = true,
+            submitSearch = false,
             statusText = "लिख रही हूँ: ${cmd.text}"
         )
         return if (ok) {
