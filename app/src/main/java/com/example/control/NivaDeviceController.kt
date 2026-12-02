@@ -455,8 +455,13 @@ class NivaDeviceController(
 
             when (decision.action) {
                 PlannedUiActionType.WAIT -> {
-                    history.add("Step $stepIdx: WAIT (screen loading)")
-                    delay(750L)
+                    val waitMarker = when {
+                        lastStatus.contains("खोज परिणाम") -> "WAIT (settings search results)"
+                        lastStatus.contains("दोबारा पढ़") -> "WAIT (settings refresh)"
+                        else -> "WAIT (screen loading)"
+                    }
+                    history.add("Step $stepIdx: $waitMarker")
+                    delay(1_100L)
                 }
 
                 PlannedUiActionType.DONE -> {
