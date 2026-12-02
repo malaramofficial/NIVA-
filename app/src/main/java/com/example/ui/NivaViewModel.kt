@@ -229,7 +229,7 @@ class NivaViewModel(
     fun triggerProactiveCheckIfDue(forceIgnoreIdle: Boolean = false) {
         val currentSettings = settings.value
         if (!currentSettings.proactiveEnabled && !forceIgnoreIdle) return
-        if (proactiveBusy || _isChatBusy.value || isListening.value || isSpeaking.value) return
+        if (proactiveBusy || _isChatBusy.value || isListening.value || isSpeaking.value || isAutomating.value) return
 
         val now = System.currentTimeMillis()
         val idleFor = now - lastActivityMs
@@ -650,9 +650,20 @@ class NivaViewModel(
     }
 
     fun setKokoroServerUrl(url: String) {
+        val cleaned = url.trim()
+        if (cleaned.isNotEmpty() && !CompanionPreferences.isValidHttpUrl(cleaned)) {
+            _toastEvents.tryEmit("कृपया मान्य http:// या https:// URL दर्ज करें।")
+            return
+        }
         viewModelScope.launch {
-            prefs.setKokoroServerUrl(url)
-            _toastEvents.tryEmit("Kokoro-FastAPI URL सेव किया गया")
+            runCatching { prefs.setKokoroServerUrl(cleaned) }
+                .onSuccess {
+                    _toastEvents.tryEmit(
+                        if (cleaned.isEmpty()) "Kokoro Server URL साफ़ किया गया"
+                        else "Kokoro-FastAPI URL सेव किया गया"
+                    )
+                }
+                .onFailure { _toastEvents.tryEmit("URL सेव करने में त्रुटि: कृपया http:// या https:// जांचें") }
         }
     }
 
@@ -720,9 +731,20 @@ class NivaViewModel(
     }
 
     fun setWebhookUrl(url: String) {
+        val cleaned = url.trim()
+        if (cleaned.isNotEmpty() && !CompanionPreferences.isValidHttpUrl(cleaned)) {
+            _toastEvents.tryEmit("कृपया मान्य http:// या https:// Webhook URL दर्ज करें।")
+            return
+        }
         viewModelScope.launch {
-            prefs.setWebhookUrl(url)
-            _toastEvents.tryEmit("Webhook URL saved")
+            runCatching { prefs.setWebhookUrl(cleaned) }
+                .onSuccess {
+                    _toastEvents.tryEmit(
+                        if (cleaned.isEmpty()) "Default Webhook URL सेट किया गया"
+                        else "Webhook URL सेव किया गया"
+                    )
+                }
+                .onFailure { _toastEvents.tryEmit("Webhook URL अमान्य है") }
         }
     }
 
@@ -730,6 +752,13 @@ class NivaViewModel(
         viewModelScope.launch {
             val res = dataRepo.clearAllUserData()
             if (res.isSuccess) {
+                _researchState.value = null
+                _activeProactiveTopic.value = null
+                _awaitingVoiceReply.value = false
+                _micPermissionNeededForAutoListen.value = false
+                _streamingReply.value = null
+                _companionStatusText.value = "आपके जवाब का इंतज़ार"
+                lastActivityMs = System.currentTimeMillis()
                 _toastEvents.tryEmit("सभी नोट्स, टास्क और चैट साफ़ कर दिए गए")
             } else {
                 _toastEvents.tryEmit("डेटा साफ़ करने में समस्या आई")
@@ -874,6 +903,9 @@ class NivaViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        activeAutomationJob?.cancel()
+        activeAutomationJob = null
+        deviceController.requestStopAutomation()
         voiceManager.release()
     }
 

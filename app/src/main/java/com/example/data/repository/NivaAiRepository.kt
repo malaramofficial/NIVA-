@@ -105,12 +105,36 @@ class NivaAiRepository(
     ): Flow<ChatStreamEvent> = flow {
         when (engineMode) {
             AiEngineMode.N8N_WEBHOOK -> {
-                val res = withTimeout(45_000L) {
-                    webhookClient.sendRequest(
-                        webhookUrl = webhookUrl,
-                        message = userMessage,
-                        sessionId = sessionId,
-                        mode = "chat",
+                val res = runCatching {
+                    withTimeout(45_000L) {
+                        webhookClient.sendRequest(
+                            webhookUrl = webhookUrl,
+                            message = userMessage,
+                            sessionId = sessionId,
+                            mode = "chat",
+                            recentConversation = recentConversation,
+                            memories = memories,
+                            openTasks = openTasks,
+                            localTime = localTime,
+                            cursorEnabled = cursorEnabled,
+                            installedApps = installedApps,
+                            currentScreenSummary = currentScreenSummary
+                        )
+                    }
+                }.fold(
+                    onSuccess = { it },
+                    onFailure = { err ->
+                        if (err is CancellationException) throw err
+                        Result.failure(err)
+                    }
+                )
+                val reply = res.getOrNull()
+                if (!reply.isNullOrBlank()) {
+                    emit(ChatStreamEvent.Completed(reply, "NIVA · n8n AI"))
+                } else if (geminiClient.isConfigured) {
+                    Log.w(TAG, "n8n webhook unavailable (${res.exceptionOrNull()?.localizedMessage}), switching to Gemini fallback")
+                    val geminiReply = callDirectGeminiChat(
+                        userMessage = userMessage,
                         recentConversation = recentConversation,
                         memories = memories,
                         openTasks = openTasks,
@@ -119,9 +143,10 @@ class NivaAiRepository(
                         installedApps = installedApps,
                         currentScreenSummary = currentScreenSummary
                     )
+                    emit(ChatStreamEvent.Completed(geminiReply, "NIVA · Gemini Fallback"))
+                } else {
+                    res.getOrThrow()
                 }
-                val reply = res.getOrThrow()
-                emit(ChatStreamEvent.Completed(reply, "NIVA · n8n AI"))
             }
 
             AiEngineMode.HYBRID -> {
@@ -223,17 +248,33 @@ class NivaAiRepository(
         return try {
             val raw = when (engineMode) {
                 AiEngineMode.N8N_WEBHOOK -> {
-                    withTimeout(30_000L) {
-                        webhookClient.sendRequest(
-                            webhookUrl = webhookUrl,
-                            message = proactivePrompt,
-                            sessionId = sessionId,
-                            mode = "proactive_check",
+                    val webhookReply = runCatching {
+                        withTimeout(30_000L) {
+                            webhookClient.sendRequest(
+                                webhookUrl = webhookUrl,
+                                message = proactivePrompt,
+                                sessionId = sessionId,
+                                mode = "proactive_check",
+                                recentConversation = recentConversation,
+                                memories = memories,
+                                openTasks = openTasks,
+                                localTime = localTime
+                            ).getOrThrow()
+                        }
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        null
+                    }
+                    webhookReply ?: if (geminiClient.isConfigured) {
+                        askGeminiProactive(
+                            topic = topic,
                             recentConversation = recentConversation,
                             memories = memories,
                             openTasks = openTasks,
                             localTime = localTime
-                        ).getOrThrow()
+                        )
+                    } else {
+                        localProactiveFallback(topic, memories, openTasks)
                     }
                 }
 
@@ -407,19 +448,30 @@ class NivaAiRepository(
                     geminiClient.generateJson(prompt = prompt, responseSchema = ideasSchema).getOrThrow()
                 }
             } else if (webhookUrl.isNotBlank()) {
-                val rawWebhook = withTimeout(45_000L) {
-                    webhookClient.sendRequest(
-                        webhookUrl = webhookUrl,
-                        message = prompt,
-                        sessionId = sessionId,
-                        mode = "creator_ideas",
-                        recentConversation = emptyList(),
-                        memories = memories,
-                        openTasks = openTasks,
-                        localTime = ""
-                    ).getOrThrow()
+                val rawWebhook = runCatching {
+                    withTimeout(45_000L) {
+                        webhookClient.sendRequest(
+                            webhookUrl = webhookUrl,
+                            message = prompt,
+                            sessionId = sessionId,
+                            mode = "creator_ideas",
+                            recentConversation = emptyList(),
+                            memories = memories,
+                            openTasks = openTasks,
+                            localTime = ""
+                        ).getOrThrow()
+                    }
+                }.getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    if (geminiClient.isConfigured) null else throw err
                 }
-                parseIdeasJsonOrFallback(rawWebhook, topicHint)
+                if (rawWebhook != null) {
+                    parseIdeasJsonOrFallback(rawWebhook, topicHint)
+                } else {
+                    withTimeout(50_000L) {
+                        geminiClient.generateJson(prompt = prompt, responseSchema = ideasSchema).getOrThrow()
+                    }
+                }
             } else if (geminiClient.isConfigured) {
                 withTimeout(50_000L) {
                     geminiClient.generateJson(prompt = prompt, responseSchema = ideasSchema).getOrThrow()
@@ -428,15 +480,23 @@ class NivaAiRepository(
                 throw IllegalStateException("Ideas के लिए n8n Webhook URL या AI Studio Secrets में GEMINI_API_KEY सेट करें।")
             }
 
-            val arr = root.getJSONArray("ideas")
-            val drafts = (0 until arr.length()).map { idx ->
-                val obj = arr.getJSONObject(idx)
-                GeneratedIdeaDraft(
-                    title = obj.getString("title").trim(),
-                    hook = obj.getString("hook").trim(),
-                    script = obj.getString("script").trim(),
-                    caption = obj.getString("caption").trim()
-                )
+            val arr = root.optJSONArray("ideas") ?: JSONArray()
+            val drafts = (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val title = obj.optString("title").trim()
+                val hook = obj.optString("hook").trim()
+                val script = obj.optString("script").trim()
+                val caption = obj.optString("caption").trim()
+                if (title.isNotEmpty() && script.isNotEmpty()) {
+                    GeneratedIdeaDraft(
+                        title = title,
+                        hook = hook.ifEmpty { title },
+                        script = script,
+                        caption = caption.ifEmpty { "#NIVA #Creator" }
+                    )
+                } else {
+                    null
+                }
             }
             if (drafts.isEmpty()) throw IllegalStateException("No creator ideas generated.")
             Result.success(drafts)
@@ -491,19 +551,30 @@ class NivaAiRepository(
                     geminiClient.generateJson(prompt = prompt, responseSchema = researchSchema).getOrThrow()
                 }
             } else if (webhookUrl.isNotBlank()) {
-                val rawWebhook = withTimeout(45_000L) {
-                    webhookClient.sendRequest(
-                        webhookUrl = webhookUrl,
-                        message = prompt,
-                        sessionId = sessionId,
-                        mode = "research",
-                        recentConversation = emptyList(),
-                        memories = emptyList(),
-                        openTasks = emptyList(),
-                        localTime = ""
-                    ).getOrThrow()
+                val rawWebhook = runCatching {
+                    withTimeout(45_000L) {
+                        webhookClient.sendRequest(
+                            webhookUrl = webhookUrl,
+                            message = prompt,
+                            sessionId = sessionId,
+                            mode = "research",
+                            recentConversation = emptyList(),
+                            memories = emptyList(),
+                            openTasks = emptyList(),
+                            localTime = ""
+                        ).getOrThrow()
+                    }
+                }.getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    if (geminiClient.isConfigured) null else throw err
                 }
-                parseResearchJsonOrFallback(rawWebhook, cleanTopic)
+                if (rawWebhook != null) {
+                    parseResearchJsonOrFallback(rawWebhook, cleanTopic)
+                } else {
+                    withTimeout(50_000L) {
+                        geminiClient.generateJson(prompt = prompt, responseSchema = researchSchema).getOrThrow()
+                    }
+                }
             } else if (geminiClient.isConfigured) {
                 withTimeout(50_000L) {
                     geminiClient.generateJson(prompt = prompt, responseSchema = researchSchema).getOrThrow()

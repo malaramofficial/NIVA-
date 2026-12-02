@@ -99,8 +99,14 @@ class CompanionPreferences(context: Context) {
     }
 
     suspend fun setWebhookUrl(url: String) {
-        val cleaned = url.trim().ifEmpty { CompanionSettings.DEFAULT_NIVA_WEBHOOK_URL }
-        dataStore.edit { it[Keys.WEBHOOK_URL] = cleaned }
+        val cleaned = url.trim()
+        val resolved = if (cleaned.isEmpty()) {
+            CompanionSettings.DEFAULT_NIVA_WEBHOOK_URL
+        } else {
+            require(isValidHttpUrl(cleaned)) { "कृपया मान्य http:// या https:// URL दर्ज करें" }
+            cleaned
+        }
+        dataStore.edit { it[Keys.WEBHOOK_URL] = resolved }
     }
 
     suspend fun setLastProactiveTimestamp(timestampMs: Long) {
@@ -116,10 +122,23 @@ class CompanionPreferences(context: Context) {
     }
 
     suspend fun setKokoroServerUrl(url: String) {
-        dataStore.edit { it[Keys.KOKORO_SERVER_URL] = url.trim() }
+        val cleaned = url.trim()
+        if (cleaned.isNotEmpty()) {
+            require(isValidHttpUrl(cleaned)) { "कृपया मान्य http:// या https:// Kokoro URL दर्ज करें" }
+        }
+        dataStore.edit { it[Keys.KOKORO_SERVER_URL] = cleaned }
     }
 
     suspend fun setKokoroSpeechSpeed(speed: Float) {
         dataStore.edit { it[Keys.KOKORO_SPEECH_SPEED] = speed.coerceIn(0.75f, 1.35f) }
+    }
+
+    companion object {
+        fun isValidHttpUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return false
+            return trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true)
+        }
     }
 }

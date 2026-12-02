@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -148,6 +149,9 @@ fun NivaHologram(
         else -> NivaCyan
     }
 
+    val conePath = remember { Path() }
+    val particleSeeds = remember { floatArrayOf(0.18f, 0.34f, 0.52f, 0.71f, 0.87f) }
+
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -161,13 +165,12 @@ fun NivaHologram(
         val coreRadius = minOf(w, h) * 0.255f * pulse
 
         // 1. Upward Holographic Projection Cone
-        val conePath = Path().apply {
-            moveTo(w * 0.5f - pedestalWidth * 0.34f, pedestalCenterY)
-            lineTo(w * 0.5f + pedestalWidth * 0.34f, pedestalCenterY)
-            lineTo(w * 0.5f + coreRadius * 1.65f, h * 0.14f)
-            lineTo(w * 0.5f - coreRadius * 1.65f, h * 0.14f)
-            close()
-        }
+        conePath.reset()
+        conePath.moveTo(w * 0.5f - pedestalWidth * 0.34f, pedestalCenterY)
+        conePath.lineTo(w * 0.5f + pedestalWidth * 0.34f, pedestalCenterY)
+        conePath.lineTo(w * 0.5f + coreRadius * 1.65f, h * 0.14f)
+        conePath.lineTo(w * 0.5f - coreRadius * 1.65f, h * 0.14f)
+        conePath.close()
         drawPath(
             path = conePath,
             brush = Brush.verticalGradient(
@@ -210,7 +213,6 @@ fun NivaHologram(
         )
 
         // 3. Rising Holo Micro-Particles inside projection cone
-        val particleSeeds = listOf(0.18f, 0.34f, 0.52f, 0.71f, 0.87f)
         particleSeeds.forEachIndexed { idx, seed ->
             val progress = (scanPhase + seed) % 1f
             val py = pedestalCenterY - progress * (pedestalCenterY - h * 0.16f)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -51,7 +52,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AiEngineMode
@@ -108,6 +111,12 @@ fun SettingsScreen(
 
     LaunchedEffect(settings.idleMinutes) {
         idleMinutesText = settings.idleMinutes.toString()
+    }
+    LaunchedEffect(settings.webhookUrl) {
+        webhookUrlText = settings.webhookUrl
+    }
+    LaunchedEffect(settings.kokoroServerUrl) {
+        kokoroServerUrlText = settings.kokoroServerUrl
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -188,13 +197,24 @@ fun SettingsScreen(
 
                     VoiceEngineMode.entries.forEach { mode ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .selectable(
+                                    selected = settings.voiceEngineMode == mode,
+                                    onClick = { onSelectVoiceEngineMode(mode) },
+                                    role = Role.RadioButton
+                                )
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .testTag("voice_engine_${mode.name}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = settings.voiceEngineMode == mode,
-                                onClick = { onSelectVoiceEngineMode(mode) }
+                                onClick = null
                             )
+                            Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = mode.label,
@@ -229,7 +249,8 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = settings.kokoroVoiceId == preset.id,
                                     onClick = { onSelectKokoroVoiceId(preset.id) },
-                                    label = { Text(preset.label) }
+                                    label = { Text(preset.label) },
+                                    modifier = Modifier.testTag("kokoro_voice_${preset.id}")
                                 )
                             }
                         }
@@ -258,7 +279,8 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = abs(settings.kokoroSpeechSpeed - speed) < 0.03f,
                                     onClick = { onSelectKokoroSpeechSpeed(speed) },
-                                    label = { Text("${speed}x") }
+                                    label = { Text("${speed}x") },
+                                    modifier = Modifier.testTag("kokoro_speed_$speed")
                                 )
                             }
                         }
@@ -528,7 +550,8 @@ fun SettingsScreen(
                                     idleMinutesText = preset.toString()
                                     onSaveIdleMinutes(preset)
                                 },
-                                label = { Text("${preset}m") }
+                                label = { Text("${preset}m") },
+                                modifier = Modifier.testTag("idle_preset_$preset")
                             )
                         }
                     }
@@ -613,13 +636,24 @@ fun SettingsScreen(
                     )
                     AiEngineMode.entries.forEach { mode ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .selectable(
+                                    selected = settings.aiEngineMode == mode,
+                                    onClick = { onSelectAiEngine(mode) },
+                                    role = Role.RadioButton
+                                )
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .testTag("ai_engine_${mode.name}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = settings.aiEngineMode == mode,
-                                onClick = { onSelectAiEngine(mode) }
+                                onClick = null
                             )
+                            Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = mode.label,
@@ -648,12 +682,16 @@ fun SettingsScreen(
                                 focusedBorderColor = NivaViolet,
                                 unfocusedBorderColor = NivaLine
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("webhook_url_input")
                         )
                         OutlinedButton(
                             onClick = { onSaveWebhookUrl(webhookUrlText) },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("save_webhook_url_button")
                         ) {
                             Text("Save Webhook URL")
                         }
@@ -714,13 +752,17 @@ fun SettingsScreen(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
-                    )
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_data_button")
                 ) {
                     Text("Clear all")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                TextButton(
+                    onClick = { showClearDialog = false },
+                    modifier = Modifier.testTag("cancel_clear_data_button")
+                ) {
                     Text("Cancel")
                 }
             }

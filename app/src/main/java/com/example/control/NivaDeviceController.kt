@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
+import androidx.core.net.toUri
 import com.example.data.model.AiEngineMode
 import com.example.data.remote.NivaContextTurn
 import kotlinx.coroutines.CancellationException
@@ -203,8 +204,13 @@ class NivaDeviceController(
         val service = NivaAccessibilityService.activeService
 
         if (service != null) {
-            _automationStatus.value = "घड़ी खोलकर $formattedTime का अलार्म लगा रही हूँ…"
-            service.showOverlayStatus("घड़ी खोल रही हूँ ($formattedTime)…")
+            _automationStatus.value = "स्क्रीन जाँचकर घड़ी में $formattedTime का अलार्म लगा रही हूँ…"
+            service.showOverlayStatus("मौजूदा ऐप जाँच रही हूँ…")
+            val step0Note = inspectAndCloseCurrentIfNeeded(
+                service = service,
+                goal = cmd.rawCommand,
+                allowKeepCurrentExternal = false
+            )
 
             val clockLaunched = launchInstalledApp("clock") || launchAction(AlarmClock.ACTION_SHOW_ALARMS)
             if (clockLaunched) {
@@ -212,7 +218,8 @@ class NivaDeviceController(
                 runAutonomousGoalInternal(
                     service = service,
                     goal = "Clock app me Alarm tab par jao, Add (+) dabao, aur ${cmd.hour24}:${cmd.minute.toString().padStart(2, '0')} (24h) ka alarm set karke OK/Save dabao.",
-                    maxSteps = 5
+                    maxSteps = 8,
+                    initialHistory = listOfNotNull(step0Note)
                 )
             }
 
@@ -314,20 +321,62 @@ class NivaDeviceController(
             )
         }
 
+        val step0Note = if (service != null) {
+            service.showOverlayStatus("मौजूदा स्क्रीन जाँच रही हूँ…")
+            inspectAndCloseCurrentIfNeeded(
+                service = service,
+                goal = cmd.rawCommand,
+                allowKeepCurrentExternal = false
+            )
+        } else {
+            null
+        }
+
         _automationStatus.value = "${cmd.appQuery} खोल रही हूँ…"
-        service?.showOverlayStatus("${cmd.appQuery} खोल रही हूँ…")
+        service?.updateOverlayStatus("${cmd.appQuery} खोल रही हूँ…")
         val launched = launchInstalledApp(cmd.appQuery)
         if (!launched) {
-            return DeviceExecutionResult(
-                handled = true,
-                replyText = "डिवाइस में \"${cmd.appQuery}\" ऐप नहीं मिला।"
+            // App isn't installed yet — use prerequisite reasoning: install from Play Store first, then run follow-up!
+            if (service == null) {
+                openPlayStoreForApp(cmd.appQuery)
+                return DeviceExecutionResult(
+                    handled = true,
+                    replyText = "\"${cmd.appQuery}\" फोन में इंस्टॉल नहीं है। Play Store से डाउनलोड करके आगे का काम पूरा करने के लिए कृपया 'NIVA AI Cursor & Control' चालू करें।",
+                    needsAccessibilityPrompt = true
+                )
+            }
+
+            _automationStatus.value = "${cmd.appQuery} इंस्टॉल नहीं है — Play Store से डाउनलोड कर रही हूँ…"
+            service.updateOverlayStatus("${cmd.appQuery} नहीं मिला — Play Store खोल रही हूँ…")
+            val storeOpened = openPlayStoreForApp(cmd.appQuery)
+            service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
+
+            val combinedGoal = if (followUp != null) {
+                "Device me '${cmd.appQuery}' abhi installed nahi hai. Pehle Play Store se '${cmd.appQuery}' ko search/Install karo, download aur install complete hone tak WAIT karo, phir Open dabakar '${cmd.appQuery}' kholo aur user ka mukhya kaam poora karo: ${cmd.rawCommand}"
+            } else {
+                "Device me '${cmd.appQuery}' abhi installed nahi hai. Play Store se '${cmd.appQuery}' ko Install karo aur install complete hone par Open kar do."
+            }
+            val prereqHistory = listOfNotNull(
+                step0Note,
+                "Prerequisite: '${cmd.appQuery}' is NOT installed on device -> ${if (storeOpened) "opened Play Store to install '${cmd.appQuery}' first" else "need to open Play Store and install '${cmd.appQuery}' first"}"
+            )
+            return runAutonomousGoalInternal(
+                service = service,
+                goal = combinedGoal,
+                maxSteps = DEFAULT_MAX_STEPS,
+                initialHistory = prereqHistory
             )
         }
 
         if (followUp != null && service != null) {
             service.updateOverlayStatus("${cmd.appQuery} में कर्सर काम शुरू कर रहा है…")
             service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
-            return runAutonomousGoalInternal(service, cmd.rawCommand, maxSteps = DEFAULT_MAX_STEPS)
+            return runAutonomousGoalInternal(
+                service = service,
+                goal = cmd.rawCommand,
+                maxSteps = DEFAULT_MAX_STEPS,
+                initialHistory = listOfNotNull(step0Note)
+            )
         }
 
         return DeviceExecutionResult(
@@ -337,6 +386,11 @@ class NivaDeviceController(
     }
 
     private suspend fun executeOpenSettings(cmd: DeviceCommand.OpenSettingsScreen): DeviceExecutionResult {
+        val service = NivaAccessibilityService.activeService
+        if (service != null) {
+            service.showOverlayStatus("मौजूदा ऐप बंद करके ${cmd.titleHindi} खोल रही हूँ…")
+            inspectAndCloseCurrentIfNeeded(service, cmd.titleHindi, allowKeepCurrentExternal = false)
+        }
         val ok = launchAction(cmd.settingsAction) || launchAction(Settings.ACTION_SETTINGS)
         return if (ok) {
             DeviceExecutionResult(handled = true, replyText = "${cmd.titleHindi} खोल दी गई हैं।")
@@ -356,12 +410,17 @@ class NivaDeviceController(
             )
         }
 
-        _automationStatus.value = "${cmd.titleHindi} खोल रही हूँ…"
-        service.showOverlayStatus("${cmd.titleHindi} खोल रही हूँ…")
+        _automationStatus.value = "स्क्रीन जाँचकर ${cmd.titleHindi} खोल रही हूँ…"
+        service.showOverlayStatus("मौजूदा ऐप जाँच रही हूँ…")
+        val step0Note = inspectAndCloseCurrentIfNeeded(
+            service = service,
+            goal = cmd.goal,
+            allowKeepCurrentExternal = false
+        )
 
+        service.updateOverlayStatus("${cmd.titleHindi} खोल रही हूँ…")
         val launched = launchAction(cmd.settingsAction) || cmd.fallbackActions.any { launchAction(it) }
         if (!launched) {
-            // Minimize NIVA and use Quick Settings if Settings intents aren't available
             minimizeNivaIfForeground(service, "त्वरित सेटिंग्स खोल रही हूँ…")
             service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "त्वरित सेटिंग्स खोल रही हूँ…")
             delay(900L)
@@ -369,7 +428,12 @@ class NivaDeviceController(
             service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
         }
 
-        return runAutonomousGoalInternal(service, cmd.goal, maxSteps = DEFAULT_MAX_STEPS)
+        return runAutonomousGoalInternal(
+            service = service,
+            goal = cmd.goal,
+            maxSteps = DEFAULT_MAX_STEPS,
+            initialHistory = listOfNotNull(step0Note)
+        )
     }
 
     private suspend fun executeClickOnScreen(cmd: DeviceCommand.ClickOnScreen): DeviceExecutionResult {
@@ -460,7 +524,7 @@ class NivaDeviceController(
     }
 
     private fun executeDialNumber(cmd: DeviceCommand.DialNumber): DeviceExecutionResult {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${cmd.phoneNumber}")).apply {
+        val intent = Intent(Intent.ACTION_DIAL, "tel:${cmd.phoneNumber}".toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val ok = runCatching {
@@ -480,27 +544,110 @@ class NivaDeviceController(
             replyText = "कर्सर से स्क्रीन कंट्रोल करने के लिए कृपया Accessibility Settings में 'NIVA AI Cursor & Control' चालू करें।",
             needsAccessibilityPrompt = true
         )
-        service.showOverlayStatus("टास्क समझ रही हूँ…")
-        prepareRealDeviceScreenForGoal(service, goal)
-        return runAutonomousGoalInternal(service, goal, maxSteps)
+        service.showOverlayStatus("अभी कौन सा ऐप खुला है देख रही हूँ…")
+        val step0Note = prepareRealDeviceScreenForGoal(service, goal)
+        return runAutonomousGoalInternal(
+            service = service,
+            goal = goal,
+            maxSteps = maxSteps,
+            initialHistory = listOfNotNull(step0Note)
+        )
     }
 
     /**
-     * Understands whether a general AI cursor goal targets a Settings page, a specific app,
-     * or the device Home/current external screen, and ensures NIVA moves into the background
-     * before reading/clicking anything — so NIVA NEVER searches or clicks inside itself!
+     * Step 0: Reads whatever screen is currently open right after receiving a task.
+     * If NIVA itself (the same app) or an unrelated open app is currently on screen,
+     * closes/minimizes it first via HOME so the real device task starts cleanly.
+     */
+    private suspend fun inspectAndCloseCurrentIfNeeded(
+        service: NivaAccessibilityService,
+        goal: String,
+        allowKeepCurrentExternal: Boolean
+    ): String {
+        val current = service.readScreenSnapshot(allowOwnPackage = true)
+        val pkg = current.packageName
+        val isOwnAppOpen = pkg == appContext.packageName || service.isOwnAppInForeground()
+        val isLauncher = isLauncherPackage(pkg)
+
+        if (isOwnAppOpen) {
+            _automationStatus.value = "NIVA ऐप बंद करके डिवाइस स्क्रीन पर जा रही हूँ…"
+            service.updateOverlayStatus("NIVA ऐप बंद करके स्क्रीन देख रही हूँ…")
+            service.performGlobalNavigation(
+                AccessibilityService.GLOBAL_ACTION_HOME,
+                "NIVA ऐप बंद कर रही हूँ…"
+            )
+            val afterHome = service.waitForTargetAppWindow(
+                avoidPackage = appContext.packageName,
+                maxWaitMs = 2_800L
+            )
+            return "Step 0: Detected foreground=$pkg (NIVA itself) -> minimized to Home (${afterHome.packageName})"
+        }
+
+        if (pkg.isNotBlank() && !isLauncher && !allowKeepCurrentExternal) {
+            _automationStatus.value = "पहले से खुला ऐप बंद कर रही हूँ…"
+            service.updateOverlayStatus("खुला हुआ ऐप बंद करके नया टास्क शुरू कर रही हूँ…")
+            service.performGlobalNavigation(
+                AccessibilityService.GLOBAL_ACTION_HOME,
+                "खुला हुआ ऐप बंद कर रही हूँ…"
+            )
+            val afterHome = service.waitForTargetAppWindow(
+                avoidPackage = appContext.packageName,
+                maxWaitMs = 2_400L
+            )
+            return "Step 0: Detected previous open app=$pkg -> closed to Home (${afterHome.packageName})"
+        }
+
+        return "Step 0: Observed open screen package=${pkg.ifBlank { "home" }}"
+    }
+
+    private fun targetsCurrentOpenScreen(goal: String): Boolean {
+        val lower = goal.lowercase(Locale.ROOT)
+        return listOf(
+            "इस स्क्रीन", "स्क्रीन पर", "इसी स्क्रीन", "इसी ऐप", "इसमें",
+            "screen par", "screen pe", "this screen", "current screen", "isme", "isi app"
+        ).any { lower.contains(it) }
+    }
+
+    private fun isLauncherPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase(Locale.ROOT)
+        return lower.isBlank() ||
+            lower.contains("launcher") ||
+            lower.contains("trebuchet") ||
+            lower.contains("quickstep") ||
+            lower.contains("miui.home")
+    }
+
+    /**
+     * Step 0 + smart target routing:
+     * 1. Inspects the live screen immediately and closes NIVA / unrelated open app if needed.
+     * 2. Opens any requested Settings page or named app afterwards, or stays on Home/target screen
+     *    for the iterative AI observation loop.
      */
     private suspend fun prepareRealDeviceScreenForGoal(
         service: NivaAccessibilityService,
         goal: String
-    ) {
+    ): String {
+        val keepExternal = targetsCurrentOpenScreen(goal)
+        val step0Note = inspectAndCloseCurrentIfNeeded(
+            service = service,
+            goal = goal,
+            allowKeepCurrentExternal = keepExternal
+        )
+
+        if (keepExternal) {
+            return step0Note
+        }
+
         val lower = goal.lowercase(Locale.ROOT)
         var launchedExternal = false
 
         // 1. Direct Settings shortcuts if goal mentions system toggles/settings
         when {
-            listOf("mobile data", "network data", "internet data", "cellular data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
-                .any { lower.contains(it) } -> {
+            listOf(
+                "mobile data", "network data", "internet data", "cellular data",
+                "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा", "डेटा बंद", "डेटा चालू",
+                "नेट बंद", "नेट चालू", "data off", "data on"
+            ).any { lower.contains(it) } -> {
                 launchedExternal = launchAction(Settings.ACTION_DATA_ROAMING_SETTINGS) ||
                     launchAction(Settings.ACTION_WIRELESS_SETTINGS) ||
                     launchAction(Settings.ACTION_SETTINGS)
@@ -528,25 +675,36 @@ class NivaDeviceController(
             if (targetApp != null) {
                 service.updateOverlayStatus("$targetApp खोल रही हूँ…")
                 launchedExternal = launchInstalledApp(targetApp)
+                if (!launchedExternal && !isPlayStoreQuery(targetApp)) {
+                    service.updateOverlayStatus("$targetApp इंस्टॉल नहीं है — Play Store से डाउनलोड कर रही हूँ…")
+                    val storeOpened = openPlayStoreForApp(targetApp)
+                    if (storeOpened) {
+                        val storeScreen = service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
+                        return "$step0Note -> Prerequisite: '$targetApp' NOT installed on device -> opened Play Store (${storeScreen.packageName}) to install it first before continuing goal"
+                    }
+                }
             }
         }
 
         if (launchedExternal) {
-            service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
-            return
+            val opened = service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
+            return "$step0Note -> launched target screen (${opened.packageName})"
         }
 
-        // 3. Otherwise minimize NIVA cleanly to background (Android Home Screen) so real device screen is inspected
-        minimizeNivaIfForeground(service, "NIVA बैकग्राउंड में जा रही है…")
+        return step0Note
     }
 
     private suspend fun minimizeNivaIfForeground(
         service: NivaAccessibilityService,
         statusText: String
     ) {
-        if (service.isOwnAppInForeground() ||
-            service.readScreenSnapshot(allowOwnPackage = false).elements.isEmpty()
-        ) {
+        if (!service.isOwnAppInForeground()) {
+            val current = service.readScreenSnapshot(allowOwnPackage = false)
+            if (current.elements.isEmpty()) {
+                service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 1_800L)
+            }
+        }
+        if (service.isOwnAppInForeground()) {
             _automationStatus.value = statusText
             service.updateOverlayStatus(statusText)
             service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_HOME, statusText)
@@ -582,7 +740,34 @@ class NivaDeviceController(
             "gmail" to "gmail",
             "spotify" to "spotify",
             "calculator" to "calculator",
-            "कैलकुलेटर" to "calculator"
+            "कैलकुलेटर" to "calculator",
+            "amazon" to "amazon",
+            "अमेज़न" to "amazon",
+            "flipkart" to "flipkart",
+            "फ्लिपकार्ट" to "flipkart",
+            "zomato" to "zomato",
+            "ज़ोमैटो" to "zomato",
+            "swiggy" to "swiggy",
+            "स्विगी" to "swiggy",
+            "paytm" to "paytm",
+            "पेटीएम" to "paytm",
+            "phonepe" to "phonepe",
+            "फोनपे" to "phonepe",
+            "twitter" to "twitter",
+            "ट्विटर" to "twitter",
+            "uber" to "uber",
+            "ओला" to "ola",
+            "ola" to "ola",
+            "meesho" to "meesho",
+            "मीशो" to "meesho",
+            "hotstar" to "hotstar",
+            "हॉटस्टार" to "hotstar",
+            "netflix" to "netflix",
+            "नेटफ्लिक्स" to "netflix",
+            "truecaller" to "truecaller",
+            "ट्रूकॉलर" to "truecaller",
+            "linkedin" to "linkedin",
+            "लिंक्डइन" to "linkedin"
         )
         for ((token, alias) in quickAliases) {
             if (lowerGoal.contains(token)) return alias
@@ -592,52 +777,104 @@ class NivaDeviceController(
         }
     }
 
+    private fun snapshotSignature(snapshot: ScreenSnapshot): String {
+        val head = snapshot.elements.take(14).joinToString(",") { el ->
+            "${el.index}:${el.label.take(24)}:${el.checked}:${el.stateDescription}"
+        }
+        return "${snapshot.packageName}|${snapshot.elements.size}|$head"
+    }
+
+    private fun isActiveInstallInProgress(snapshot: ScreenSnapshot): Boolean {
+        val pkg = snapshot.packageName.lowercase(Locale.ROOT)
+        if (!pkg.contains("vending") && !pkg.contains("packageinstaller") && !pkg.contains("store")) {
+            return false
+        }
+        val combined = snapshot.elements.joinToString(" ") { it.label.lowercase(Locale.ROOT) }
+        val hasProgressWord = listOf(
+            "installing", "downloading", "pending", "waiting for",
+            "%", "इंस्टॉल हो", "डाउनलोड", "रद्द करें"
+        ).any { combined.contains(it) }
+        val hasCancelAndNoOpen = combined.contains("cancel") &&
+            snapshot.elements.none { el ->
+                val l = el.label.lowercase(Locale.ROOT).trim()
+                el.clickable && (l == "open" || l == "खोलें")
+            }
+        return hasProgressWord || hasCancelAndNoOpen
+    }
+
     private suspend fun runAutonomousGoalInternal(
         service: NivaAccessibilityService,
         goal: String,
-        maxSteps: Int
+        maxSteps: Int,
+        initialHistory: List<String> = emptyList()
     ): DeviceExecutionResult {
-        val history = mutableListOf<String>()
+        val history = initialHistory.toMutableList()
+        var installedApps = getInstalledAppLabels()
+        val taskSessionId = "${activeSessionId.ifBlank { "niva" }}-cursor-${System.currentTimeMillis()}"
         var lastStatus = "कार्य पूरा कर रही हूँ"
+        var effectiveSteps = 0
+        var totalIterations = 0
+        var installWaitCount = 0
+        val maxTotalIterations = maxSteps + MAX_INSTALL_WAIT_CYCLES
 
-        for (stepIdx in 1..maxSteps) {
+        while (effectiveSteps < maxSteps && totalIterations < maxTotalIterations) {
+            totalIterations++
             if (stopRequested) {
                 return DeviceExecutionResult(true, "आपकी कमांड पर कर्सर कंट्रोल रोक दिया गया है।")
             }
 
-            // Always read external device screen (NEVER NIVA's own UI)
-            val snapshot = service.readScreenSnapshot(allowOwnPackage = false)
-            if (snapshot.elements.isEmpty() && service.isOwnAppInForeground()) {
-                minimizeNivaIfForeground(service, "NIVA बैकग्राउंड में जा रही है…")
+            // Refresh installed apps periodically (especially after Play Store installs)
+            if (totalIterations % 3 == 0) {
+                installedApps = getInstalledAppLabels()
             }
 
-            val activeSnapshot = if (snapshot.elements.isNotEmpty()) {
-                snapshot
-            } else {
-                service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 1_800L)
+            // Always read live external device screen (NEVER NIVA's own UI)
+            if (service.isOwnAppInForeground()) {
+                minimizeNivaIfForeground(service, "NIVA को बंद करके डिवाइस स्क्रीन पढ़ रही हूँ…")
             }
+            var snapshot = service.readScreenSnapshot(allowOwnPackage = false)
+            if (snapshot.elements.isEmpty()) {
+                snapshot = service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 2_200L)
+            }
+
+            val activeSnapshot = snapshot
+            val shownStep = (effectiveSteps + 1).coerceAtMost(maxSteps)
+            val readMsg = "स्क्रीन पढ़कर AI को भेज रही हूँ ($shownStep/$maxSteps)…"
+            _automationStatus.value = readMsg
+            service.updateOverlayStatus(readMsg)
 
             val decision = planner.decideNextStep(
                 goal = goal,
                 snapshot = activeSnapshot,
                 previousSteps = history,
+                installedApps = installedApps,
                 aiEngineMode = activeAiEngineMode,
                 webhookUrl = activeWebhookUrl,
-                sessionId = activeSessionId
+                sessionId = taskSessionId
             )
             lastStatus = decision.statusHindi.ifBlank { lastStatus }
             _automationStatus.value = lastStatus
             service.updateOverlayStatus(lastStatus)
 
+            val beforeSig = snapshotSignature(activeSnapshot)
+            val stepIdx = totalIterations
+
             when (decision.action) {
                 PlannedUiActionType.WAIT -> {
-                    val waitMarker = when {
-                        lastStatus.contains("खोज परिणाम") -> "WAIT (settings search results)"
-                        lastStatus.contains("दोबारा पढ़") -> "WAIT (settings refresh)"
-                        else -> "WAIT (screen loading)"
+                    val installingNow = isActiveInstallInProgress(activeSnapshot)
+                    if (installingNow && installWaitCount < MAX_INSTALL_WAIT_CYCLES) {
+                        installWaitCount++
+                        val installMsg = "ऐप डाउनलोड/इंस्टॉल होने का इंतज़ार ($installWaitCount)…"
+                        _automationStatus.value = installMsg
+                        service.updateOverlayStatus(installMsg)
+                        delay(3_200L)
+                    } else {
+                        effectiveSteps++
+                        delay(1_050L)
                     }
-                    history.add("Step $stepIdx: $waitMarker")
-                    delay(1_100L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: WAIT ($lastStatus) -> $changeTag (${postSnapshot.packageName})")
                 }
 
                 PlannedUiActionType.DONE -> {
@@ -645,29 +882,73 @@ class NivaDeviceController(
                 }
 
                 PlannedUiActionType.FAILED -> {
-                    return DeviceExecutionResult(true, "स्क्रीन पर अगला कदम नहीं मिला: $lastStatus")
+                    effectiveSteps++
+                    val recovery = planner.exploreAlternativeStep(goal, activeSnapshot, history, installedApps)
+                    executeExplorationStep(service, activeSnapshot, recovery, stepIdx, beforeSig, history)
+                }
+
+                PlannedUiActionType.OPEN_APP -> {
+                    effectiveSteps++
+                    val targetApp = decision.appName.ifBlank { decision.inputText }.trim()
+                    val launched = if (targetApp.isNotEmpty()) launchInstalledApp(targetApp) else false
+                    if (launched) {
+                        service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_200L)
+                        delay(400L)
+                        val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                        val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                        history.add("Step $stepIdx: OPEN_APP \"$targetApp\" -> launched=true | $changeTag (${postSnapshot.packageName})")
+                    } else if (targetApp.isNotEmpty() && !isPlayStoreQuery(targetApp)) {
+                        val storeOpened = openPlayStoreForApp(targetApp)
+                        if (storeOpened) {
+                            service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_200L)
+                        } else {
+                            delay(600L)
+                        }
+                        val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                        val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                        history.add(
+                            "Step $stepIdx: OPEN_APP \"$targetApp\" -> NOT_INSTALLED_ON_DEVICE! Automatically opened Play Store ($storeOpened) so AI can Install \"$targetApp\" first | $changeTag (${postSnapshot.packageName})"
+                        )
+                    } else {
+                        delay(600L)
+                        val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                        val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                        history.add("Step $stepIdx: OPEN_APP \"$targetApp\" -> launched=false | $changeTag (${postSnapshot.packageName})")
+                    }
+                }
+
+                PlannedUiActionType.GO_HOME -> {
+                    effectiveSteps++
+                    service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_HOME, lastStatus)
+                    val postSnapshot = service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 2_500L)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: GO_HOME -> $changeTag (${postSnapshot.packageName})")
                 }
 
                 PlannedUiActionType.CLICK -> {
+                    effectiveSteps++
                     val idx = decision.targetIndex
                     val target = idx?.let { activeSnapshot.elements.getOrNull(it) }
                     if (target == null) {
-                        history.add("Step $stepIdx: CLICK failed (invalid index $idx)")
-                        delay(450L)
+                        val recovery = planner.exploreAlternativeStep(goal, activeSnapshot, history, installedApps)
+                        executeExplorationStep(service, activeSnapshot, recovery, stepIdx, beforeSig, history)
                         continue
                     }
                     val ok = service.clickElement(target, lastStatus)
-                    history.add("Step $stepIdx: CLICK [${target.index}] \"${target.label}\" -> $ok")
-                    delay(850L)
+                    delay(950L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: CLICK [${target.index}] \"${target.label}\" -> ok=$ok | $changeTag (${postSnapshot.packageName})")
                 }
 
                 PlannedUiActionType.TYPE -> {
+                    effectiveSteps++
                     val idx = decision.targetIndex
                     val target = idx?.let { activeSnapshot.elements.getOrNull(it) }
                         ?: activeSnapshot.elements.firstOrNull { it.editable }
                     if (target == null || decision.inputText.isBlank()) {
-                        history.add("Step $stepIdx: TYPE failed (no editable node)")
-                        delay(450L)
+                        val recovery = planner.exploreAlternativeStep(goal, activeSnapshot, history, installedApps)
+                        executeExplorationStep(service, activeSnapshot, recovery, stepIdx, beforeSig, history)
                         continue
                     }
                     val (ok, submitted) = service.typeIntoElement(
@@ -676,47 +957,108 @@ class NivaDeviceController(
                         submitSearch = decision.submitSearch,
                         statusText = lastStatus
                     )
-                    history.add("Step $stepIdx: TYPE \"${decision.inputText}\" -> $ok (submitted=$submitted)")
-                    delay(950L)
-                    val isSettingsFlow = activeSnapshot.packageName.contains("settings") ||
-                        listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "wi-fi", "wifi", "bluetooth", "hotspot", "dark mode")
-                            .any { goal.lowercase(Locale.ROOT).contains(it) }
-                    if (ok && submitted && decision.submitSearch && !isSettingsFlow) {
-                        service.updateOverlayStatus("\"${decision.inputText}\" सर्च हो गया")
-                        return DeviceExecutionResult(true, "कर्सर ने \"${decision.inputText}\" सर्च कर दिया है।")
-                    }
+                    delay(1_050L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add(
+                        "Step $stepIdx: TYPE [${target.index}] \"${decision.inputText}\" -> ok=$ok submitted=$submitted | $changeTag (${postSnapshot.packageName})"
+                    )
                 }
 
                 PlannedUiActionType.SCROLL_DOWN -> {
-                    service.scrollScreen(down = true, statusText = lastStatus)
-                    history.add("Step $stepIdx: SCROLL_DOWN")
-                    delay(750L)
+                    effectiveSteps++
+                    val ok = service.scrollScreen(down = true, statusText = lastStatus)
+                    delay(850L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: SCROLL_DOWN -> ok=$ok | $changeTag")
                 }
 
                 PlannedUiActionType.SCROLL_UP -> {
-                    service.scrollScreen(down = false, statusText = lastStatus)
-                    history.add("Step $stepIdx: SCROLL_UP")
-                    delay(750L)
+                    effectiveSteps++
+                    val ok = service.scrollScreen(down = false, statusText = lastStatus)
+                    delay(850L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: SCROLL_UP -> ok=$ok | $changeTag")
                 }
 
                 PlannedUiActionType.OPEN_QUICK_SETTINGS -> {
-                    service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, lastStatus)
-                    history.add("Step $stepIdx: OPEN_QUICK_SETTINGS")
-                    delay(1_100L)
+                    effectiveSteps++
+                    val ok = service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, lastStatus)
+                    delay(1_150L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: OPEN_QUICK_SETTINGS -> ok=$ok | $changeTag (${postSnapshot.packageName})")
                 }
 
                 PlannedUiActionType.BACK -> {
-                    service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_BACK, lastStatus)
-                    history.add("Step $stepIdx: BACK")
-                    delay(700L)
+                    effectiveSteps++
+                    val ok = service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_BACK, lastStatus)
+                    delay(800L)
+                    val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+                    val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+                    history.add("Step $stepIdx: BACK -> ok=$ok | $changeTag (${postSnapshot.packageName})")
                 }
             }
         }
 
         return DeviceExecutionResult(
             handled = true,
-            replyText = "कार्य अभी पूरा होने की पुष्टि नहीं हुई। आखिरी स्थिति: $lastStatus। स्क्रीन पर विकल्प नहीं मिला या कदमों की सीमा पूरी हो गई।"
+            replyText = "कार्य अभी पूरा होने की पुष्टि नहीं हुई। आखिरी स्थिति: $lastStatus। कदमों की अधिकतम सीमा ($maxSteps) पूरी हो गई।"
         )
+    }
+
+    private suspend fun executeExplorationStep(
+        service: NivaAccessibilityService,
+        activeSnapshot: ScreenSnapshot,
+        recovery: PlannedUiStep,
+        stepIdx: Int,
+        beforeSig: String,
+        history: MutableList<String>
+    ) {
+        _automationStatus.value = recovery.statusHindi
+        service.updateOverlayStatus(recovery.statusHindi)
+        var actionDetail = recovery.action.name
+        when (recovery.action) {
+            PlannedUiActionType.CLICK -> {
+                val target = recovery.targetIndex?.let { activeSnapshot.elements.getOrNull(it) }
+                if (target != null) {
+                    val ok = service.clickElement(target, recovery.statusHindi)
+                    actionDetail = "CLICK [${target.index}] \"${target.label}\" -> ok=$ok"
+                } else {
+                    service.scrollScreen(down = true, statusText = "विकल्प ढूंढने स्क्रॉल कर रही हूँ")
+                    actionDetail = "SCROLL_DOWN"
+                }
+            }
+            PlannedUiActionType.OPEN_APP -> {
+                val app = recovery.appName.ifBlank { recovery.inputText }.trim()
+                val launched = if (app.isNotEmpty()) launchInstalledApp(app) else false
+                if (launched) {
+                    service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 2_800L)
+                }
+                actionDetail = "OPEN_APP \"$app\" -> launched=$launched"
+            }
+            PlannedUiActionType.SCROLL_DOWN -> {
+                service.scrollScreen(down = true, statusText = recovery.statusHindi)
+            }
+            PlannedUiActionType.SCROLL_UP -> {
+                service.scrollScreen(down = false, statusText = recovery.statusHindi)
+            }
+            PlannedUiActionType.OPEN_QUICK_SETTINGS -> {
+                service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, recovery.statusHindi)
+            }
+            PlannedUiActionType.BACK -> {
+                service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_BACK, recovery.statusHindi)
+            }
+            else -> {
+                service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_HOME, recovery.statusHindi)
+            }
+        }
+        delay(900L)
+        val postSnapshot = service.readScreenSnapshot(allowOwnPackage = false)
+        val changeTag = if (snapshotSignature(postSnapshot) != beforeSig) "SCREEN_CHANGED" else "SCREEN_UNCHANGED"
+        history.add("Step $stepIdx: EXPLORE ($actionDetail) -> $changeTag (${postSnapshot.packageName})")
     }
 
     private fun launchInstalledApp(rawQuery: String): Boolean {
@@ -738,7 +1080,8 @@ class NivaDeviceController(
             query.contains("कैमरा") || query.contains("camera") -> listOf("camera")
             query.contains("कैलकुलेटर") || query.contains("calculator") -> listOf("calculator")
             query.contains("गैलरी") || query.contains("photos") || query.contains("gallery") -> listOf("photos", "gallery")
-            query.contains("प्ले स्टोर") || query.contains("play store") -> listOf("vending", "play store")
+            query.contains("प्ले स्टोर") || query.contains("play store") || query.contains("playstore") || query.contains("गूगल प्ले") || query.contains("google play") ->
+                listOf("vending", "play store")
             query.contains("मैप") || query.contains("maps") -> listOf("maps")
             query.contains("मैसेज") || query.contains("messages") -> listOf("messaging", "messages")
             query.contains("फोन") || query.contains("dialer") -> listOf("dialer", "phone")
@@ -754,12 +1097,23 @@ class NivaDeviceController(
         val activities = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrNull().orEmpty()
 
         for (kw in aliasKeywords) {
-            val matched = activities.firstOrNull { resolveInfo ->
-                val pkg = resolveInfo.activityInfo.packageName.lowercase(Locale.ROOT)
-                if (pkg == appContext.packageName.lowercase(Locale.ROOT)) return@firstOrNull false
-                val label = resolveInfo.loadLabel(pm).toString().lowercase(Locale.ROOT)
-                label.contains(kw) || pkg.contains(kw)
-            }
+            val matched = activities
+                .asSequence()
+                .mapNotNull { resolveInfo ->
+                    val pkg = resolveInfo.activityInfo.packageName.lowercase(Locale.ROOT)
+                    if (pkg == appContext.packageName.lowercase(Locale.ROOT)) return@mapNotNull null
+                    val label = resolveInfo.loadLabel(pm).toString().lowercase(Locale.ROOT).trim()
+                    val score = when {
+                        label == kw -> 100
+                        label.startsWith(kw) -> 80
+                        label.contains(kw) -> 60
+                        pkg.contains(kw) -> 40
+                        else -> 0
+                    }
+                    if (score > 0) resolveInfo to score else null
+                }
+                .maxByOrNull { it.second }
+                ?.first
             if (matched != null) {
                 val launch = pm.getLaunchIntentForPackage(matched.activityInfo.packageName)
                 if (launch != null) {
@@ -772,7 +1126,7 @@ class NivaDeviceController(
         }
 
         if (isBrowserRequest) {
-            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
+            val viewIntent = Intent(Intent.ACTION_VIEW, "https://www.google.com".toUri()).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -793,6 +1147,34 @@ class NivaDeviceController(
         }
 
         return false
+    }
+
+    private fun isPlayStoreQuery(rawQuery: String): Boolean {
+        val q = rawQuery.lowercase(Locale.ROOT)
+        return q.contains("play store") || q.contains("playstore") ||
+            q.contains("प्ले स्टोर") || q.contains("google play") || q.contains("vending")
+    }
+
+    private fun openPlayStoreForApp(appQuery: String): Boolean {
+        val cleanQuery = appQuery.trim()
+        if (cleanQuery.isNotEmpty()) {
+            val encoded = Uri.encode(cleanQuery)
+            val playIntent = Intent(Intent.ACTION_VIEW, "market://search?q=$encoded&c=apps".toUri()).apply {
+                setPackage("com.android.vending")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { appContext.startActivity(playIntent); true }.getOrDefault(false)) {
+                return true
+            }
+
+            val genericMarket = Intent(Intent.ACTION_VIEW, "market://search?q=$encoded&c=apps".toUri()).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { appContext.startActivity(genericMarket); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return launchInstalledApp("play store")
     }
 
     private fun launchAction(action: String): Boolean {
@@ -821,7 +1203,8 @@ class NivaDeviceController(
 
     companion object {
         private const val TAG = "NivaDeviceController"
-        private const val DEFAULT_MAX_STEPS = 12
+        private const val DEFAULT_MAX_STEPS = 24
+        private const val MAX_INSTALL_WAIT_CYCLES = 28
 
         fun detectCommand(rawInput: String): DeviceCommand? {
             val trimmed = rawInput.trim()
@@ -838,7 +1221,11 @@ class NivaDeviceController(
                 lower.contains("टाइप") || lower.contains("type") || lower.contains("likho") ||
                 lower.contains("स्क्रॉल") || lower.contains("scroll") ||
                 lower.contains("चला") || lower.contains("chalao") || lower.contains("play") ||
-                lower.contains("कॉल") || lower.contains("call")
+                lower.contains("कॉल") || lower.contains("call") ||
+                lower.contains("डाउनलोड") || lower.contains("download") ||
+                lower.contains("इंस्टॉल") || lower.contains("install") ||
+                lower.contains("अकाउंट") || lower.contains("account") ||
+                lower.contains("बनाओ") || lower.contains("banao") || lower.contains("create")
             val isInformationalQuestion = (lower.contains("कैसे काम") || lower.contains("क्या होता") ||
                 lower.contains("समझाओ") || lower.contains("how does") || lower.contains("what is") ||
                 lower.contains("kya hota") || lower.contains("samjhao")) && !hasDeviceActionVerb
@@ -921,7 +1308,11 @@ class NivaDeviceController(
             val isOpenVerb = lower.contains("खोल") || lower.contains("khol") || lower.contains("open")
 
             when {
-                listOf("mobile data", "network data", "internet data", "cellular data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+                listOf(
+                    "mobile data", "network data", "internet data", "cellular data",
+                    "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा",
+                    "डेटा बंद", "डेटा चालू", "नेट बंद", "नेट चालू", "data off", "data on"
+                )
                     .any { lower.contains(it) } && (isToggleVerb || isOpenVerb) ->
                     return DeviceCommand.OpenSettingsAndAct(
                         settingsAction = Settings.ACTION_DATA_ROAMING_SETTINGS,

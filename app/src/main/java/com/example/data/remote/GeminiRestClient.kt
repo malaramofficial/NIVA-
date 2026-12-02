@@ -134,23 +134,35 @@ class GeminiRestClient {
     }
 
     private fun executeGenerateContent(apiKey: String, payload: JSONObject): String {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_ID:generateContent?key=$apiKey"
-        val request = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .header("Content-Type", "application/json")
-            .build()
+        var lastError: IllegalStateException? = null
+        for (modelId in MODEL_CANDIDATES) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .build()
 
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    return body
+                }
                 val errMsg = runCatching {
                     JSONObject(body).optJSONObject("error")?.optString("message")
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Gemini HTTP ${response.code}"
-                throw IllegalStateException(errMsg)
+                val shouldTryNextModel = response.code in listOf(400, 404, 410) &&
+                    (errMsg.contains("model", ignoreCase = true) ||
+                        errMsg.contains("not found", ignoreCase = true) ||
+                        errMsg.contains("no longer available", ignoreCase = true))
+                val err = IllegalStateException(errMsg)
+                lastError = err
+                if (!shouldTryNextModel) {
+                    throw err
+                }
             }
-            return body
         }
+        throw lastError ?: IllegalStateException("Gemini मॉडल उपलब्ध नहीं है।")
     }
 
     private fun extractTextFromResponse(rawBody: String): String {
@@ -169,7 +181,11 @@ class GeminiRestClient {
 
     private companion object {
         const val TAG = "GeminiRestClient"
-        const val MODEL_ID = "gemini-2.5-flash"
+        const val MODEL_ID = "gemini-3.5-flash-lite"
+        val MODEL_CANDIDATES = listOf(
+            MODEL_ID,
+            "gemini-3-flash-preview"
+        )
         const val PLACEHOLDER_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
     }
 }

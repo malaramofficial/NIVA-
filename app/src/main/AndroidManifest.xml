@@ -36,6 +36,15 @@
             <data android:scheme="https" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" />
+        </intent>
+        <package android:name="com.android.vending" />
+        <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
     </queries>

@@ -13,6 +13,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,10 +43,25 @@ class LocalDevNivaStore(context: Context) {
         }
     }
 
-    fun observeMemories(): Flow<List<NivaMemory>> = _memories.asStateFlow()
-    fun observeTasks(): Flow<List<NivaTask>> = _tasks.asStateFlow()
-    fun observeMessages(): Flow<List<NivaMessage>> = _messages.asStateFlow()
-    fun observeCreatorIdeas(): Flow<List<CreatorIdea>> = _creatorIdeas.asStateFlow()
+    fun observeMemories(): Flow<List<NivaMemory>> = flow {
+        ensureLoaded()
+        emitAll(_memories.asStateFlow())
+    }
+
+    fun observeTasks(): Flow<List<NivaTask>> = flow {
+        ensureLoaded()
+        emitAll(_tasks.asStateFlow())
+    }
+
+    fun observeMessages(): Flow<List<NivaMessage>> = flow {
+        ensureLoaded()
+        emitAll(_messages.asStateFlow())
+    }
+
+    fun observeCreatorIdeas(): Flow<List<CreatorIdea>> = flow {
+        ensureLoaded()
+        emitAll(_creatorIdeas.asStateFlow())
+    }
 
     private suspend fun ensureLoaded() {
         if (loaded) return
@@ -123,7 +140,13 @@ class LocalDevNivaStore(context: Context) {
                     }
                 })
             }
-            storeFile.writeText(root.toString())
+            val tmpFile = File(storeFile.parentFile, "${storeFile.name}.tmp")
+            tmpFile.writeText(root.toString())
+            if (storeFile.exists()) storeFile.delete()
+            if (!tmpFile.renameTo(storeFile)) {
+                tmpFile.copyTo(storeFile, overwrite = true)
+                tmpFile.delete()
+            }
         }.onFailure { err ->
             Log.w(TAG, "Failed to persist local store", err)
         }

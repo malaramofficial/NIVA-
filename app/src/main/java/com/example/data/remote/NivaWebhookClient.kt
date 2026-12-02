@@ -39,63 +39,133 @@ class NivaWebhookClient {
         currentScreenSummary: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val payload = JSONObject().apply {
-                put("message", message)
-                put("sessionId", sessionId)
-                put("mode", mode)
-                put(
-                    "recentConversation",
-                    JSONArray().apply {
-                        recentConversation.forEach { turn ->
-                            put(JSONObject().apply {
-                                put("role", turn.role)
-                                put("content", turn.content)
-                            })
-                        }
-                    }
+            val fullPayload = buildPayload(
+                message = message,
+                sessionId = sessionId,
+                mode = mode,
+                recentConversation = recentConversation,
+                memories = memories,
+                openTasks = openTasks,
+                localTime = localTime,
+                includeCursorMeta = true,
+                cursorEnabled = cursorEnabled,
+                installedApps = installedApps,
+                currentScreenSummary = currentScreenSummary
+            )
+
+            var result = executePost(webhookUrl, fullPayload)
+            if (result.shouldRetryWithCompactPayload) {
+                kotlinx.coroutines.delay(550L)
+                val compactPayload = buildPayload(
+                    message = message,
+                    sessionId = sessionId,
+                    mode = mode,
+                    recentConversation = recentConversation.takeLast(6),
+                    memories = memories.take(10),
+                    openTasks = openTasks.take(8),
+                    localTime = localTime,
+                    includeCursorMeta = false,
+                    cursorEnabled = cursorEnabled,
+                    installedApps = emptyList(),
+                    currentScreenSummary = null
                 )
-                put("memories", JSONArray(memories))
-                put("openTasks", JSONArray(openTasks))
-                put("localTime", localTime)
-                put(
-                    "cursorCapabilities",
-                    JSONObject().apply {
-                        put("supported", true)
-                        put("accessibilityEnabled", cursorEnabled)
-                        put("tagFormat", "[[CURSOR: <goal>]]")
-                        if (installedApps.isNotEmpty()) {
-                            put("installedApps", JSONArray(installedApps.take(25)))
-                        }
-                        if (!currentScreenSummary.isNullOrBlank()) {
-                            put("currentScreen", currentScreenSummary.take(1_500))
-                        }
-                    }
-                )
+                result = executePost(webhookUrl, compactPayload)
             }
 
-            val request = Request.Builder()
-                .url(webhookUrl)
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .header("Content-Type", "application/json")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Webhook HTTP ${response.code}")
-                    )
-                }
-                val extracted = extractReply(body)
-                if (extracted.isBlank()) {
-                    Result.failure(IllegalStateException("Webhook returned an empty response"))
-                } else {
-                    Result.success(extracted)
-                }
+            if (result.errorMessage != null) {
+                Result.failure(IllegalStateException(result.errorMessage))
+            } else if (result.reply.isBlank()) {
+                Result.failure(IllegalStateException("Webhook returned an empty response"))
+            } else {
+                Result.success(result.reply)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "n8n webhook call failed", e)
+            Log.w(TAG, "n8n webhook call failed: ${e.localizedMessage}")
             Result.failure(e)
+        }
+    }
+
+    private data class WebhookAttemptResult(
+        val reply: String = "",
+        val errorMessage: String? = null,
+        val shouldRetryWithCompactPayload: Boolean = false
+    )
+
+    private fun buildPayload(
+        message: String,
+        sessionId: String,
+        mode: String,
+        recentConversation: List<NivaContextTurn>,
+        memories: List<String>,
+        openTasks: List<String>,
+        localTime: String,
+        includeCursorMeta: Boolean,
+        cursorEnabled: Boolean,
+        installedApps: List<String>,
+        currentScreenSummary: String?
+    ): JSONObject = JSONObject().apply {
+        put("message", message)
+        put("sessionId", sessionId)
+        put("mode", mode)
+        put(
+            "recentConversation",
+            JSONArray().apply {
+                recentConversation.forEach { turn ->
+                    put(JSONObject().apply {
+                        put("role", turn.role)
+                        put("content", turn.content)
+                    })
+                }
+            }
+        )
+        put("memories", JSONArray(memories))
+        put("openTasks", JSONArray(openTasks))
+        put("localTime", localTime)
+        if (includeCursorMeta) {
+            put(
+                "cursorCapabilities",
+                JSONObject().apply {
+                    put("supported", true)
+                    put("accessibilityEnabled", cursorEnabled)
+                    put("tagFormat", "[[CURSOR: <goal>]]")
+                    if (installedApps.isNotEmpty()) {
+                        put("installedApps", JSONArray(installedApps.take(25)))
+                    }
+                    if (!currentScreenSummary.isNullOrBlank()) {
+                        put("currentScreen", currentScreenSummary.take(1_500))
+                    }
+                }
+            )
+        }
+    }
+
+    private fun executePost(webhookUrl: String, payload: JSONObject): WebhookAttemptResult {
+        val request = Request.Builder()
+            .url(webhookUrl)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .header("Content-Type", "application/json")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching {
+                    val obj = JSONObject(body)
+                    obj.optString("message").ifBlank { obj.optString("error") }
+                }.getOrNull()?.trim().orEmpty()
+                val errText = if (detail.isNotEmpty()) {
+                    "Webhook HTTP ${response.code}: ${detail.take(140)}"
+                } else {
+                    "Webhook HTTP ${response.code}"
+                }
+                val retryable = response.code in 500..599
+                return WebhookAttemptResult(
+                    errorMessage = errText,
+                    shouldRetryWithCompactPayload = retryable
+                )
+            }
+            val extracted = extractReply(body)
+            return WebhookAttemptResult(reply = extracted)
         }
     }
 
@@ -124,6 +194,9 @@ class NivaWebhookClient {
     }
 
     private fun extractFromJsonObject(obj: JSONObject): String {
+        if (obj.has("action") || obj.has("actionType")) {
+            return obj.toString()
+        }
         val cursorGoal = listOf("cursorAction", "cursor_action", "deviceGoal")
             .firstNotNullOfOrNull { key ->
                 obj.optString(key).trim().takeIf { it.isNotEmpty() }

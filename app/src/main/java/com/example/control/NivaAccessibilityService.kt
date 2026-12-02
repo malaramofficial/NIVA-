@@ -95,7 +95,7 @@ class NivaAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        cursorOverlay?.hideNow()
+        cursorOverlay?.destroy()
         cursorOverlay = null
         if (activeService === this) {
             activeService = null
@@ -105,7 +105,7 @@ class NivaAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        cursorOverlay?.hideNow()
+        cursorOverlay?.destroy()
         cursorOverlay = null
         if (activeService === this) {
             activeService = null
@@ -188,7 +188,7 @@ class NivaAccessibilityService : AccessibilityService() {
                 shortClass.contains("Switch", ignoreCase = true) ||
                 shortClass.contains("CheckBox", ignoreCase = true) ||
                 shortClass.contains("ToggleButton", ignoreCase = true)
-            var isChecked = node.isChecked || isPositiveStateText(rawStateDesc)
+            var isChecked = isNodeCheckedCompat(node) || isPositiveStateText(rawStateDesc)
             var effectiveStateDesc = rawStateDesc
 
             if (isCheckable && (label.isEmpty() || isGenericToggleWord(label))) {
@@ -266,7 +266,7 @@ class NivaAccessibilityService : AccessibilityService() {
                     ""
                 }
                 found = CheckableInfo(
-                    checked = node.isChecked || isPositiveStateText(sDesc),
+                    checked = isNodeCheckedCompat(node) || isPositiveStateText(sDesc),
                     stateDesc = sDesc
                 )
             }
@@ -277,6 +277,15 @@ class NivaAccessibilityService : AccessibilityService() {
         walk(parent, 0)
         // Only propagate onto a row when it wraps exactly one toggle/checkable control
         return if (checkableCount == 1) found else null
+    }
+
+    private fun isNodeCheckedCompat(node: AccessibilityNodeInfo): Boolean {
+        return if (Build.VERSION.SDK_INT >= 36) {
+            node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+        } else {
+            @Suppress("DEPRECATION")
+            node.isChecked
+        }
     }
 
     private fun collectSiblingLabelFromAncestors(node: AccessibilityNodeInfo): String {
@@ -445,7 +454,9 @@ class NivaAccessibilityService : AccessibilityService() {
 
         if (node == null) return (false to false)
 
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (!node.isFocused) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -566,7 +577,7 @@ class NivaAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "NivaAccessibility"
-        private const val MAX_NODES = 130
+        private const val MAX_NODES = 110
 
         @Volatile
         var activeService: NivaAccessibilityService? = null

@@ -198,6 +198,13 @@ fun TasksScreen(
                         }
                     }
                 } else {
+                    val openCount = tasks.count { !it.completed }
+                    val doneCount = tasks.size - openCount
+                    Text(
+                        text = "$openCount बाकी · $doneCount पूरे",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 16.dp),
@@ -205,7 +212,9 @@ fun TasksScreen(
                     ) {
                         items(tasks, key = { it.id }) { task ->
                             NivaGlassCard(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("task_card_${task.id}"),
                                 onClick = { onToggleTask(task) }
                             ) {
                                 Row(

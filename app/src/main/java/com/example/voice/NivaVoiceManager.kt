@@ -515,9 +515,19 @@ class NivaVoiceManager(context: Context) {
     ): Int {
         var offset = 0
         while (offset < pcm.size && playbackGeneration.get() == generation) {
-            val chunk = (pcm.size - offset).coerceAtMost(4096)
-            val written = track.write(pcm, offset, chunk, AudioTrack.WRITE_BLOCKING)
-            if (written <= 0) break
+            val chunk = (pcm.size - offset).coerceAtMost(1024)
+            val written = runCatching {
+                track.write(pcm, offset, chunk, AudioTrack.WRITE_NON_BLOCKING)
+            }.getOrElse { -1 }
+            if (written < 0) break
+            if (written == 0) {
+                try {
+                    Thread.sleep(8L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                continue
+            }
             offset += written
         }
         return offset
@@ -533,6 +543,8 @@ class NivaVoiceManager(context: Context) {
         val maxWaitMs = ((totalFramesWritten * 1000L) / sampleRate.coerceAtLeast(8000)) + 450L
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (playbackGeneration.get() == generation && System.currentTimeMillis() < deadline) {
+            val stopped = runCatching { track.playState == AudioTrack.PLAYSTATE_STOPPED }.getOrDefault(true)
+            if (stopped) break
             val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(totalFramesWritten)
             if (head >= totalFramesWritten) break
             try {
@@ -1044,7 +1056,8 @@ class NivaVoiceManager(context: Context) {
             }
             stopSpeakingInternal(abandonFocus = true)
             try {
-                speechRecognizer?.destroy()
+                runCatching { speechRecognizer?.cancel() }
+                runCatching { speechRecognizer?.destroy() }
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
                     setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
@@ -1071,6 +1084,7 @@ class NivaVoiceManager(context: Context) {
                                 SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
                                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during voice input."
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice recognizer व्यस्त है, कृपया एक क्षण बाद बोलें।"
                                 SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Try speaking again."
                                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected."
                                 else -> "Voice input error ($error)."

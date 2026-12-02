@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -184,9 +185,10 @@ fun ChatScreen(
     }
 
     LaunchedEffect(messages.size, streamingReply) {
-        val total = messages.size + (if (streamingReply != null) 1 else 0)
-        if (total > 0) {
-            listState.animateScrollToItem(total)
+        val itemCount = (if (messages.isEmpty()) 1 else messages.size) +
+            (if (streamingReply != null) 1 else 0)
+        if (itemCount > 0) {
+            listState.animateScrollToItem(itemCount - 1)
         }
     }
 
@@ -256,9 +258,9 @@ fun ChatScreen(
                             .testTag("stop_speaking_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
                             contentDescription = "Stop speaking",
-                            tint = NivaGreen
+                            tint = NivaPink
                         )
                     }
                 }
@@ -397,7 +399,7 @@ fun ChatScreen(
                                 color = NivaPink.copy(alpha = 0.22f),
                                 border = BorderStroke(1.dp, NivaPink),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("grant_mic_auto_listen_button")
                             ) {
                                 Row(
@@ -432,7 +434,7 @@ fun ChatScreen(
                                     if (isListening || awaitingVoiceReply) NivaCyan else NivaLine
                                 ),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("hologram_reply_listen_button")
                             ) {
                                 Row(
@@ -468,7 +470,7 @@ fun ChatScreen(
                                 if (autoListenAfterQuestion) NivaGreen.copy(alpha = 0.65f) else NivaLine
                             ),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("auto_listen_option_pill")
                         ) {
                             Row(
@@ -501,7 +503,7 @@ fun ChatScreen(
                             color = NivaPanel,
                             border = BorderStroke(1.dp, NivaViolet.copy(alpha = 0.6f)),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("proactive_topic_now_button")
                         ) {
                             Row(
@@ -546,7 +548,7 @@ fun ChatScreen(
                                 }
                             ),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("cursor_control_status_pill")
                         ) {
                             Row(
@@ -607,7 +609,7 @@ fun ChatScreen(
                                     }
                                 ),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("kokoro_status_pill")
                             ) {
                                 Row(
@@ -654,8 +656,8 @@ fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Welcome greeting when history is empty
-            item(key = "welcome_header") {
-                if (messages.isEmpty()) {
+            if (messages.isEmpty()) {
+                item(key = "welcome_header") {
                     AiBubble(
                         text = "नमस्ते! मैं NIVA हूँ। आप मुझसे बात कर सकते हैं। मैं आपकी पिछली बातचीत और सहेजी गई बातों के आधार पर आगे के सवाल भी पूछ सकती हूँ।",
                         note = "Your personal AI companion"
@@ -721,7 +723,7 @@ fun ChatScreen(
                     color = NivaPanelElevated,
                     border = BorderStroke(1.dp, NivaLine),
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("quick_prompt_$idx")
                 ) {
                     Box(

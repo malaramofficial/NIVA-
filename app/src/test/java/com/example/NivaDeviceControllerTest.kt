@@ -3,7 +3,9 @@ package com.example
 import com.example.control.DeviceCommand
 import com.example.control.NivaAiCursorRouter
 import com.example.control.NivaDeviceController
+import com.example.data.preferences.CompanionPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,7 +70,31 @@ class NivaDeviceControllerTest {
         val onCmd = NivaDeviceController.detectCommand("मोबाइल डेटा चालू करो")
         assertTrue(onCmd is DeviceCommand.OpenSettingsAndAct)
 
+        val shortOff = NivaDeviceController.detectCommand("डेटा बंद करो")
+        assertTrue(shortOff is DeviceCommand.OpenSettingsAndAct)
+
+        val shortNetOn = NivaDeviceController.detectCommand("नेट चालू करो")
+        assertTrue(shortNetOn is DeviceCommand.OpenSettingsAndAct)
+
         val wifiCmd = NivaDeviceController.detectCommand("Wi-Fi बंद करो")
         assertTrue(wifiCmd is DeviceCommand.OpenSettingsAndAct)
+    }
+
+    @Test
+    fun detectsAppOpenAndAccountCreationFollowUp() {
+        val cmd = NivaDeviceController.detectCommand("WhatsApp खोलकर एक नया अकाउंट बनाओ")
+        assertTrue(cmd is DeviceCommand.OpenAppAndAct)
+        val openCmd = cmd as DeviceCommand.OpenAppAndAct
+        assertEquals("WhatsApp", openCmd.appQuery)
+        assertEquals("एक नया अकाउंट बनाओ", openCmd.followUpGoal)
+    }
+
+    @Test
+    fun validatesHttpAndHttpsUrlsProperly() {
+        assertTrue(CompanionPreferences.isValidHttpUrl("https://example.com/webhook"))
+        assertTrue(CompanionPreferences.isValidHttpUrl("http://192.168.1.10:8880"))
+        assertFalse(CompanionPreferences.isValidHttpUrl(""))
+        assertFalse(CompanionPreferences.isValidHttpUrl("ftp://example.com"))
+        assertFalse(CompanionPreferences.isValidHttpUrl("not-a-url"))
     }
 }

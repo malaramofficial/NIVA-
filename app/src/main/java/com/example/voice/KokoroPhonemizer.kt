@@ -12,8 +12,7 @@ class KokoroPhonemizer(
     private val vocab: Map<String, Int> = DEFAULT_FALLBACK_VOCAB
 ) {
     fun textToTokenChunks(text: String, maxTokensPerChunk: Int = 420): List<LongArray> {
-        val normalized = normalizeNumbersAndTimes(text)
-        val phonemes = phonemizeToIpa(normalized)
+        val phonemes = phonemizeToIpa(text)
         val ids = mutableListOf<Long>()
         for (ch in phonemes) {
             val id = vocab[ch.toString()]
@@ -48,7 +47,8 @@ class KokoroPhonemizer(
         return chunks
     }
 
-    internal fun phonemizeToIpa(text: String): String {
+    internal fun phonemizeToIpa(rawText: String): String {
+        val text = normalizeNumbersAndTimes(rawText)
         val out = StringBuilder()
         var i = 0
         while (i < text.length) {
@@ -529,9 +529,21 @@ class KokoroPhonemizer(
             15 to "पंद्रह", 16 to "सोलह", 17 to "सत्रह", 18 to "अठारह", 19 to "उन्नीस",
             20 to "बीस", 21 to "इक्कीस", 22 to "बाईस", 23 to "तेईस", 24 to "चौबीस",
             25 to "पच्चीस", 26 to "छब्बीस", 27 to "सत्ताईस", 28 to "अट्ठाईस", 29 to "उनतीस",
-            30 to "तीस", 35 to "पैंतीस", 40 to "चालीस", 45 to "पैंतालीस",
-            50 to "पचास", 55 to "पचपन", 60 to "साठ", 70 to "सत्तर",
-            80 to "अस्सी", 82 to "बयासी", 90 to "नब्बे", 100 to "सौ"
+            30 to "तीस", 31 to "इकतीस", 32 to "बत्तीस", 33 to "तैंतीस", 34 to "चौंतीस",
+            35 to "पैंतीस", 36 to "छत्तीस", 37 to "सैंतीस", 38 to "अड़तीस", 39 to "उनतालीस",
+            40 to "चालीस", 41 to "इकतालीस", 42 to "बयालीस", 43 to "तैंतालीस", 44 to "चौवालीस",
+            45 to "पैंतालीस", 46 to "छियालीस", 47 to "सैंतालीस", 48 to "अड़तालीस", 49 to "उनचास",
+            50 to "पचास", 51 to "इक्यावन", 52 to "बावन", 53 to "तिरेपन", 54 to "चौवन",
+            55 to "पचपन", 56 to "छप्पन", 57 to "सत्तावन", 58 to "अट्ठावन", 59 to "उनसठ",
+            60 to "साठ", 61 to "इकसठ", 62 to "बासठ", 63 to "तिरसठ", 64 to "चौंसठ",
+            65 to "पैंसठ", 66 to "छियासठ", 67 to "सड़सठ", 68 to "अड़सठ", 69 to "उनहत्तर",
+            70 to "सत्तर", 71 to "इकहत्तर", 72 to "बहत्तर", 73 to "तिहत्तर", 74 to "चौहत्तर",
+            75 to "पचहत्तर", 76 to "छिहत्तर", 77 to "सतहत्तर", 78 to "अठहत्तर", 79 to "उनासी",
+            80 to "अस्सी", 81 to "इक्यासी", 82 to "बयासी", 83 to "तिरासी", 84 to "चौरासी",
+            85 to "पचासी", 86 to "छियासी", 87 to "सत्तासी", 88 to "अट्ठासी", 89 to "नवासी",
+            90 to "नब्बे", 91 to "इक्यानवे", 92 to "बानवे", 93 to "तिरानवे", 94 to "चौरानवे",
+            95 to "पचानवे", 96 to "छियानवे", 97 to "सत्तानवे", 98 to "अट्ठानवे", 99 to "निन्यानवे",
+            100 to "सौ"
         )
 
         // Built-in Kokoro v1.0 IPA vocab fallback (overridden dynamically by tokenizer.json once downloaded)

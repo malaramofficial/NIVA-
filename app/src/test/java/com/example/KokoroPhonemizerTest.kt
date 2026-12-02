@@ -54,4 +54,13 @@ class KokoroPhonemizerTest {
             assertEquals(0L, chunk.last())
         }
     }
+
+    @Test
+    fun arbitraryTwoDigitNumbersAndMinutesProduceFullWordIpa() {
+        val ipaTime = phonemizer.phonemizeToIpa("5:42 बजे 87 प्रतिशत")
+        assertTrue("Expected natural IPA for 5:42 and 87, got '$ipaTime'", ipaTime.length > 18)
+        val chunks = phonemizer.textToTokenChunks("99 रुपये और 47 मिनट")
+        assertTrue(chunks.isNotEmpty())
+        assertTrue(chunks.first().size > 14)
+    }
 }

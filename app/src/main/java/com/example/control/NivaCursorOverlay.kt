@@ -8,22 +8,28 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.toColorInt
+import com.example.R
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 /**
  * Renders NIVA's live glowing AI cursor and a compact floating status/stop pill
  * above all apps using TYPE_ACCESSIBILITY_OVERLAY (requires no extra SYSTEM_ALERT_WINDOW permission).
+ * Reuses attached overlay windows via View.GONE/VISIBLE to avoid mid-frame surface teardown errors.
  */
 class NivaCursorOverlay(
     private val context: Context,
@@ -34,7 +40,10 @@ class NivaCursorOverlay(
     private var cursorCanvasView: CursorCanvasView? = null
     private var statusBannerView: LinearLayout? = null
     private var statusTextView: TextView? = null
+    private var activeMoveAnimator: ValueAnimator? = null
+    private var activePulseAnimator: ValueAnimator? = null
     private var isShown = false
+    private var isDestroyed = false
 
     private var currentX = 540f
     private var currentY = 960f
@@ -43,6 +52,7 @@ class NivaCursorOverlay(
 
     fun show(statusText: String) {
         mainHandler.post {
+            if (isDestroyed) return@post
             mainHandler.removeCallbacks(autoHideRunnable)
             ensureViewsAttached()
             statusTextView?.text = statusText
@@ -54,10 +64,12 @@ class NivaCursorOverlay(
 
     fun updateStatus(statusText: String) {
         mainHandler.post {
-            if (!isShown) {
-                ensureViewsAttached()
-                isShown = true
-            }
+            if (isDestroyed) return@post
+            mainHandler.removeCallbacks(autoHideRunnable)
+            ensureViewsAttached()
+            cursorCanvasView?.visibility = View.VISIBLE
+            statusBannerView?.visibility = View.VISIBLE
+            isShown = true
             statusTextView?.text = statusText
         }
     }
@@ -76,8 +88,30 @@ class NivaCursorOverlay(
         }
     }
 
+    fun destroy() {
+        mainHandler.post {
+            isDestroyed = true
+            mainHandler.removeCallbacks(autoHideRunnable)
+            cancelActiveAnimators()
+            isShown = false
+            cursorCanvasView?.let { v ->
+                if (v.isAttachedToWindow) {
+                    runCatching { windowManager.removeViewImmediate(v) }
+                }
+                cursorCanvasView = null
+            }
+            statusBannerView?.let { v ->
+                if (v.isAttachedToWindow) {
+                    runCatching { windowManager.removeViewImmediate(v) }
+                }
+                statusBannerView = null
+                statusTextView = null
+            }
+        }
+    }
+
     suspend fun animateMoveAndClick(targetX: Float, targetY: Float, statusText: String? = null) {
-        animateMoveTo(targetX, targetY, statusText, durationMs = 340L)
+        animateMoveTo(targetX, targetY, statusText, durationMs = 280L)
         triggerClickPulse()
     }
 
@@ -85,9 +119,13 @@ class NivaCursorOverlay(
         targetX: Float,
         targetY: Float,
         statusText: String? = null,
-        durationMs: Long = 340L
+        durationMs: Long = 280L
     ) = suspendCancellableCoroutine { cont ->
         mainHandler.post {
+            if (isDestroyed) {
+                if (cont.isActive) cont.resume(Unit)
+                return@post
+            }
             mainHandler.removeCallbacks(autoHideRunnable)
             ensureViewsAttached()
             isShown = true
@@ -97,24 +135,41 @@ class NivaCursorOverlay(
                 statusTextView?.text = statusText
             }
 
+            activeMoveAnimator?.cancel()
+
+            val dm = context.resources.displayMetrics
+            val clampedX = targetX.coerceIn(0f, dm.widthPixels.toFloat().coerceAtLeast(1f))
+            val clampedY = targetY.coerceIn(0f, dm.heightPixels.toFloat().coerceAtLeast(1f))
+
             val startX = currentX
             val startY = currentY
+            if (abs(clampedX - startX) < 1f && abs(clampedY - startY) < 1f) {
+                currentX = clampedX
+                currentY = clampedY
+                cursorCanvasView?.updatePointer(currentX, currentY)
+                if (cont.isActive) cont.resume(Unit)
+                return@post
+            }
+
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = durationMs
                 interpolator = AccelerateDecelerateInterpolator()
                 addUpdateListener { anim ->
                     val f = anim.animatedValue as Float
-                    currentX = startX + (targetX - startX) * f
-                    currentY = startY + (targetY - startY) * f
+                    currentX = startX + (clampedX - startX) * f
+                    currentY = startY + (clampedY - startY) * f
                     cursorCanvasView?.updatePointer(currentX, currentY)
                 }
             }
+            activeMoveAnimator = animator
             animator.addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (activeMoveAnimator === animator) activeMoveAnimator = null
                     if (cont.isActive) cont.resume(Unit)
                 }
 
                 override fun onAnimationCancel(animation: android.animation.Animator) {
+                    if (activeMoveAnimator === animator) activeMoveAnimator = null
                     if (cont.isActive) cont.resume(Unit)
                 }
             })
@@ -128,23 +183,27 @@ class NivaCursorOverlay(
     suspend fun triggerClickPulse() = suspendCancellableCoroutine { cont ->
         mainHandler.post {
             val view = cursorCanvasView
-            if (view == null) {
+            if (view == null || isDestroyed) {
                 if (cont.isActive) cont.resume(Unit)
                 return@post
             }
+            activePulseAnimator?.cancel()
             val pulseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 260L
+                duration = 220L
                 addUpdateListener { anim ->
                     view.updateRipple(anim.animatedValue as Float)
                 }
             }
+            activePulseAnimator = pulseAnim
             pulseAnim.addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (activePulseAnimator === pulseAnim) activePulseAnimator = null
                     view.updateRipple(0f)
                     if (cont.isActive) cont.resume(Unit)
                 }
 
                 override fun onAnimationCancel(animation: android.animation.Animator) {
+                    if (activePulseAnimator === pulseAnim) activePulseAnimator = null
                     view.updateRipple(0f)
                     if (cont.isActive) cont.resume(Unit)
                 }
@@ -157,6 +216,7 @@ class NivaCursorOverlay(
     }
 
     private fun ensureViewsAttached() {
+        if (isDestroyed) return
         if (cursorCanvasView == null) {
             val dm = context.resources.displayMetrics
             currentX = dm.widthPixels * 0.5f
@@ -194,7 +254,7 @@ class NivaCursorOverlay(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = dp(42)
+                y = getSafeTopMargin()
             }
             runCatching {
                 windowManager.addView(banner, bannerParams)
@@ -205,24 +265,36 @@ class NivaCursorOverlay(
         }
     }
 
+    private fun getSafeTopMargin(): Int {
+        val statusBarPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                windowManager.currentWindowMetrics.windowInsets
+                    .getInsets(WindowInsets.Type.statusBars()).top
+            }.getOrDefault(dp(34))
+        } else {
+            dp(34)
+        }.coerceAtLeast(dp(24))
+        return statusBarPx + dp(8)
+    }
+
     private fun buildStatusBanner(): LinearLayout {
         val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#E6131024"))
+            setColor("#E6131024".toColorInt())
             cornerRadius = dp(24).toFloat()
-            setStroke(dp(1), Color.parseColor("#AA38F2FF"))
+            setStroke(dp(1), "#AA38F2FF".toColorInt())
         }
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = bg
-            setPadding(dp(14), dp(8), dp(10), dp(8))
+            setPadding(dp(14), dp(6), dp(8), dp(6))
         }
 
         val dot = View(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#38F2FF"))
+                setColor("#38F2FF".toColorInt())
             }
         }
         container.addView(dot, LinearLayout.LayoutParams(dp(9), dp(9)).apply {
@@ -230,7 +302,7 @@ class NivaCursorOverlay(
         })
 
         val label = TextView(context).apply {
-            text = "NIVA कर्सर सक्रिय"
+            text = context.getString(R.string.cursor_overlay_active)
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             maxLines = 1
@@ -244,17 +316,20 @@ class NivaCursorOverlay(
         })
 
         val stopBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#33FF5CA8"))
-            cornerRadius = dp(14).toFloat()
-            setStroke(dp(1), Color.parseColor("#FFFF5CA8"))
+            setColor("#33FF5CA8".toColorInt())
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), "#FFFF5CA8".toColorInt())
         }
         val stopButton = TextView(context).apply {
-            text = "रोकें"
-            setTextColor(Color.parseColor("#FFFF9CC8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            text = context.getString(R.string.cursor_overlay_stop)
+            setTextColor("#FFFF9CC8".toColorInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            gravity = Gravity.CENTER
+            minimumWidth = dp(52)
+            minimumHeight = dp(48)
             background = stopBg
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            contentDescription = "Stop NIVA cursor control"
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            contentDescription = context.getString(R.string.cursor_overlay_stop_cd)
             setOnClickListener {
                 onStopRequested()
                 hideNow()
@@ -265,17 +340,18 @@ class NivaCursorOverlay(
         return container
     }
 
+    private fun cancelActiveAnimators() {
+        activeMoveAnimator?.cancel()
+        activeMoveAnimator = null
+        activePulseAnimator?.cancel()
+        activePulseAnimator = null
+    }
+
     private fun hideInternal() {
+        cancelActiveAnimators()
         isShown = false
-        cursorCanvasView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-            cursorCanvasView = null
-        }
-        statusBannerView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-            statusBannerView = null
-            statusTextView = null
-        }
+        cursorCanvasView?.visibility = View.GONE
+        statusBannerView?.visibility = View.GONE
     }
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
@@ -287,11 +363,11 @@ class NivaCursorOverlay(
         private var rippleProgress = 0f
 
         private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#5538F2FF")
+            color = "#5538F2FF".toColorInt()
             style = Paint.Style.FILL
         }
         private val pointerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FF38F2FF")
+            color = "#FF38F2FF".toColorInt()
             style = Paint.Style.FILL
         }
         private val pointerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -301,7 +377,7 @@ class NivaCursorOverlay(
             strokeJoin = Paint.Join.ROUND
         }
         private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFFF5CA8")
+            color = "#FFFF5CA8".toColorInt()
             style = Paint.Style.STROKE
             strokeWidth = 3f * density
         }
@@ -309,12 +385,14 @@ class NivaCursorOverlay(
         private val pointerPath = Path()
 
         fun updatePointer(x: Float, y: Float) {
+            if (px == x && py == y) return
             px = x
             py = y
             invalidate()
         }
 
         fun updateRipple(progress: Float) {
+            if (rippleProgress == progress) return
             rippleProgress = progress
             invalidate()
         }
@@ -322,17 +400,14 @@ class NivaCursorOverlay(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
 
-            // Soft cyan ambient glow at cursor tip
             canvas.drawCircle(px, py, 16f * density, haloPaint)
 
-            // Click ripple animation
             if (rippleProgress > 0f) {
                 val radius = (10f + 34f * rippleProgress) * density
                 ripplePaint.alpha = ((1f - rippleProgress) * 230).toInt().coerceIn(0, 255)
                 canvas.drawCircle(px, py, radius, ripplePaint)
             }
 
-            // Crisp glowing AI arrow cursor pointing at (px, py)
             val s = density
             pointerPath.reset()
             pointerPath.moveTo(px, py)

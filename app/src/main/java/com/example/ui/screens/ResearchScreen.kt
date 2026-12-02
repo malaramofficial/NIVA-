@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -150,18 +153,40 @@ fun ResearchScreen(
 
         when (researchState) {
             null -> {
+                val sampleTopics = listOf(
+                    "AI एजेंट क्या होते हैं?",
+                    "जैविक खेती के तरीके",
+                    "YouTube Shorts growth strategy"
+                )
                 NivaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = "Try exploring a topic",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "उदाहरण: “AI एजेंट क्या होते हैं?”, “जैविक खेती के तरीके”, या “YouTube Shorts growth strategy”।",
+                            text = "नीचे दिए किसी विषय पर टैप करें या ऊपर अपना टॉपिक लिखें:",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            sampleTopics.forEachIndexed { idx, sample ->
+                                SuggestionChip(
+                                    onClick = {
+                                        topicInput = sample
+                                        onExploreTopic(sample)
+                                    },
+                                    label = { Text(sample) },
+                                    modifier = Modifier.testTag("research_sample_$idx")
+                                )
+                            }
+                        }
                     }
                 }
             }

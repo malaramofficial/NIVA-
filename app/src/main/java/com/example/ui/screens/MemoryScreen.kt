@@ -153,6 +153,7 @@ fun MemoryScreen(
                 }
 
                 if (filtered.isEmpty()) {
+                    val isSearchMismatch = memoriesState.data.isNotEmpty() && searchQuery.isNotBlank()
                     NivaGlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -160,21 +161,39 @@ fun MemoryScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Bookmark,
+                                imageVector = if (isSearchMismatch) Icons.Rounded.Search else Icons.Rounded.Bookmark,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(32.dp)
                             )
                             Text(
-                                text = "अभी कोई memory नहीं है।",
+                                text = if (isSearchMismatch) {
+                                    "\"${searchQuery.trim()}\" से मिलती कोई memory नहीं मिली।"
+                                } else {
+                                    "अभी कोई memory नहीं है।"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Save note दबाएं और अपनी जरूरी बात सहेजें।",
+                                text = if (isSearchMismatch) {
+                                    "दूसरा शब्द आज़माएं या सर्च साफ़ करें।"
+                                } else {
+                                    "Save note दबाएं और अपनी जरूरी बात सहेजें।"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (isSearchMismatch) {
+                                TextButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clear_memory_search_button")
+                                ) {
+                                    Text("Search साफ़ करें")
+                                }
+                            }
                         }
                     }
                 } else {
@@ -275,7 +294,8 @@ private fun AddMemoryDialog(
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
-                            label = { Text(cat) }
+                            label = { Text(cat) },
+                            modifier = Modifier.testTag("memory_category_$cat")
                         )
                     }
                 }
@@ -291,7 +311,10 @@ private fun AddMemoryDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_save_memory")
+            ) {
                 Text("Cancel")
             }
         }
