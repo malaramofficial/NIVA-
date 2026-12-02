@@ -497,7 +497,9 @@ class NivaDeviceController(
                     )
                     history.add("Step $stepIdx: TYPE \"${decision.inputText}\" -> $ok (submitted=$submitted)")
                     delay(950L)
-                    if (ok && submitted && decision.submitSearch) {
+                    val isMobileDataGoal = listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+                        .any { goal.lowercase(Locale.ROOT).contains(it) }
+                    if (ok && submitted && decision.submitSearch && !isMobileDataGoal) {
                         service.updateOverlayStatus("\"${decision.inputText}\" सर्च हो गया")
                         return DeviceExecutionResult(true, "कर्सर ने \"${decision.inputText}\" सर्च कर दिया है।")
                     }
