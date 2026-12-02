@@ -28,6 +28,7 @@ data class UiNodeSummary(
     val clickable: Boolean,
     val editable: Boolean,
     val scrollable: Boolean,
+    val checkable: Boolean,
     val checked: Boolean,
     val bounds: Rect
 ) {
@@ -174,6 +175,7 @@ class NivaAccessibilityService : AccessibilityService() {
                         clickable = node.isClickable,
                         editable = node.isEditable,
                         scrollable = node.isScrollable,
+                        checkable = node.isCheckable,
                         checked = node.isChecked,
                         bounds = rect
                     )
