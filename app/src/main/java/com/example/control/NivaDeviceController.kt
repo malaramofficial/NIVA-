@@ -8,7 +8,6 @@ import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
-import com.example.data.remote.NivaContextTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,8 +56,7 @@ data class DeviceExecutionResult(
 
 class NivaDeviceController(
     private val context: Context,
-    private val planner: NivaUiActionPlanner = NivaUiActionPlanner(),
-    private val aiRouter: NivaAiCursorRouter = NivaAiCursorRouter()
+    private val planner: NivaUiActionPlanner = NivaUiActionPlanner()
 ) {
     private val appContext = context.applicationContext
 
@@ -87,21 +85,6 @@ class NivaDeviceController(
     }
 
     fun detectCommand(rawInput: String): DeviceCommand? = Companion.detectCommand(rawInput)
-
-    suspend fun resolveWithAiCursor(
-        userMessage: String,
-        recentConversation: List<NivaContextTurn>
-    ): AiCursorRoutingResult {
-        val service = NivaAccessibilityService.activeService
-        val screen = service?.readScreenSnapshot()
-        return aiRouter.routeNaturalIntent(
-            userMessage = userMessage,
-            recentConversation = recentConversation,
-            installedAppNames = getInstalledAppLabels(),
-            currentScreen = screen,
-            cursorEnabled = service != null
-        )
-    }
 
     suspend fun runCursorDemo(): Boolean {
         val service = NivaAccessibilityService.activeService ?: return false
