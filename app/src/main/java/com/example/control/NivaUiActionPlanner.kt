@@ -63,6 +63,12 @@ class NivaUiActionPlanner(
         snapshot: ScreenSnapshot,
         previousSteps: List<String>
     ): PlannedUiStep {
+        val isMobileDataGoal = listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+            .any { goal.lowercase(Locale.ROOT).contains(it) }
+        if (isMobileDataGoal) {
+            return localHeuristicFallback(goal, snapshot, previousSteps)
+        }
+
         if (snapshot.elements.isEmpty()) {
             return PlannedUiStep(
                 action = PlannedUiActionType.WAIT,
