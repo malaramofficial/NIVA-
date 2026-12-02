@@ -110,6 +110,13 @@ class NivaUiActionPlanner(
                 val submit = json.optBoolean("submitSearch", false)
                 val status = json.optString("statusHindi", "कदम पूरा कर रही हूँ").trim()
 
+                if (action == PlannedUiActionType.FAILED &&
+                    listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+                        .any { goal.lowercase(Locale.ROOT).contains(it) }
+                ) {
+                    return localHeuristicFallback(goal, snapshot, previousSteps)
+                }
+
                 return PlannedUiStep(
                     action = action,
                     targetIndex = idx,
@@ -169,7 +176,8 @@ class NivaUiActionPlanner(
                 val id = el.viewId.lowercase(Locale.ROOT)
                 (label.contains("mobile data") || label.contains("cellular data") ||
                     label.contains("मोबाइल डेटा") || id.contains("mobile_data") || id.contains("mobiledata")) &&
-                    (el.clickable || el.checked || el.className.contains("Switch", ignoreCase = true))
+                    (el.checkable || el.className.contains("Switch", ignoreCase = true) ||
+                        id.contains("mobile_data") || id.contains("mobiledata"))
             }
             if (dataToggle != null) {
                 val desired = when {
