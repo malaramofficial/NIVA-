@@ -167,9 +167,9 @@ class NivaUiActionPlanner(
         val wantsMobileData = listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
             .any { lowerGoal.contains(it) }
         if (wantsMobileData) {
-            val wantsOff = listOf("off", " बंद", "बंद करो", "बंद कर", "बंद कर दो", "disable", "turn off", "बंद करना")
+            val wantsOff = listOf("off", "ऑफ", "ऑफ करो", "ऑफ कर", " बंद", "बंद करो", "बंद कर", "बंद कर दो", "disable", "turn off", "बंद करना")
                 .any { lowerGoal.contains(it) }
-            val wantsOn = listOf(" on", "चालू", "चालू करो", "चालू कर", "enable", "turn on")
+            val wantsOn = listOf(" on", "ऑन", "ऑन करो", "चालू", "चालू करो", "चालू कर", "enable", "turn on")
                 .any { lowerGoal.contains(it) }
             val dataToggle = snapshot.elements.firstOrNull { el ->
                 val label = el.label.lowercase(Locale.ROOT)
