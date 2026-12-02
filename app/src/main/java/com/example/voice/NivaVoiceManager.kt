@@ -352,56 +352,50 @@ class NivaVoiceManager(context: Context) {
     }
 
     private fun scoreFreeFemaleVoice(voice: Voice): Int {
-        var score = 0
         val name = voice.name.lowercase(Locale.ROOT)
         val lang = voice.locale.language.lowercase(Locale.ROOT)
         val country = voice.locale.country.uppercase(Locale.ROOT)
 
-        // Language preference: Hindi first, then Indian English
-        when {
-            lang == "hi" && country == "IN" -> score += 120
-            lang == "hi" -> score += 100
-            lang == "en" && country == "IN" -> score += 45
-            lang == "en" -> score += 20
+        // Keep Hindi as the clear first choice. Quality must not make an English
+        // voice outrank an available Hindi voice by accident.
+        var score = when {
+            lang == "hi" && country == "IN" -> 1_000
+            lang == "hi" -> 900
+            lang == "en" && country == "IN" -> 400
+            lang == "en" -> 300
+            else -> -10_000
         }
 
-        // Google TTS female Hindi/Indian voices (hia & hie are the sweet female Hindi voices)
-        if (name.contains("hia") || name.contains("hie") || name.contains("ena") || name.contains("ene")) {
-            score += 90
-        }
-        if (name.contains("female") || name.contains("woman") || name.contains("f00") ||
-            name.contains("sangeeta") || name.contains("lekha") || name.contains("heera") ||
-            name.contains("kalpana") || name.contains("neelam")
+        // Android does not expose a reliable gender field for TTS voices.
+        // Prefer known feminine voice-name markers, but treat this as a heuristic.
+        if (name.contains("hia") || name.contains("hie") ||
+            name.contains("female") || name.contains("woman") ||
+            name.contains("sangeeta") || name.contains("lekha") ||
+            name.contains("heera") || name.contains("kalpana") ||
+            name.contains("neelam")
         ) {
-            score += 65
+            score += 220
         }
 
-        // Strongly penalize known male voices (hib/hic/hid are male Hindi voices in Google TTS)
+        // Avoid known masculine Google Hindi/Indian voice markers.
         if (name.contains("hib") || name.contains("hic") || name.contains("hid") ||
             name.contains("enb") || name.contains("enc") || name.contains("end") ||
-            name.contains("male") || name.contains("m00") ||
-            name.contains("rishi") || name.contains("hemant") || name.contains("prabhat")
+            name.contains("male") || name.contains("rishi") ||
+            name.contains("hemant") || name.contains("prabhat")
         ) {
-            score -= 150
+            score -= 1_000
         }
 
-        // Voice quality (Google network/HD voices sound far smoother & more human-like!)
         score += when (voice.quality) {
-            Voice.QUALITY_VERY_HIGH -> 55
-            Voice.QUALITY_HIGH -> 38
-            Voice.QUALITY_NORMAL -> 15
-            else -> -25
+            Voice.QUALITY_VERY_HIGH -> 90
+            Voice.QUALITY_HIGH -> 65
+            Voice.QUALITY_NORMAL -> 30
+            else -> 0
         }
 
-        // Among high-quality voices, slight speed boost for local offline voice so it speaks instantaneously
-        if (!voice.isNetworkConnectionRequired && voice.quality >= Voice.QUALITY_HIGH) {
-            score += 18
-        }
-
-        // Prefer lower latency voices
-        if (voice.latency <= Voice.LATENCY_NORMAL) {
-            score += 8
-        }
+        // Prefer a downloaded/offline voice when quality is otherwise comparable.
+        if (!voice.isNetworkConnectionRequired) score += 12
+        if (voice.latency <= Voice.LATENCY_NORMAL) score += 8
 
         return score
     }
