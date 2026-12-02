@@ -528,7 +528,10 @@ class NivaDeviceController(
             }
         }
 
-        return DeviceExecutionResult(true, "कर्सर ने कदम पूरे किए: $lastStatus")
+        return DeviceExecutionResult(
+            handled = true,
+            replyText = "कर्सर की अधिकतम $maxSteps कार्रवाइयाँ पूरी हुईं, लेकिन लक्ष्य पूरा होने की पुष्टि नहीं मिली। आखिरी स्थिति: $lastStatus"
+        )
     }
 
     private fun launchInstalledApp(rawQuery: String): Boolean {
