@@ -13,8 +13,8 @@ android {
     applicationId = "com.aistudio.nivacompanion.k8m4px"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "1.1.0"
+    versionCode = 12
+    versionName = "1.2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -105,6 +105,7 @@ dependencies {
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.onnxruntime.android)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

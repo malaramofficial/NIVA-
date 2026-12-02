@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
@@ -31,6 +33,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,22 +56,35 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AiEngineMode
 import com.example.data.model.CompanionSettings
+import com.example.data.model.KokoroVoicePreset
+import com.example.data.model.VoiceEngineMode
 import com.example.ui.components.NivaGlassCard
 import com.example.ui.components.NivaSectionHeader
+import com.example.ui.theme.NivaCyan
 import com.example.ui.theme.NivaGreen
 import com.example.ui.theme.NivaLine
 import com.example.ui.theme.NivaPanel
 import com.example.ui.theme.NivaViolet
+import com.example.voice.KokoroDownloadState
+import kotlin.math.abs
 
 private val IdlePresetMinutes = listOf(1, 2, 4, 15, 30, 60)
+private val KokoroSpeedPresets = listOf(0.85f, 0.95f, 1.0f, 1.1f)
 
 @Composable
 fun SettingsScreen(
     settings: CompanionSettings,
+    kokoroDownloadState: KokoroDownloadState,
     isAccessibilityEnabled: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onToggleVoiceReplies: (Boolean) -> Unit,
+    onSelectVoiceEngineMode: (VoiceEngineMode) -> Unit,
+    onSelectKokoroVoiceId: (String) -> Unit,
+    onSaveKokoroServerUrl: (String) -> Unit,
+    onSelectKokoroSpeechSpeed: (Float) -> Unit,
+    onDownloadOrRetryKokoro: () -> Unit,
+    onTestKokoroVoice: () -> Unit,
     onToggleProactive: (Boolean) -> Unit,
     onToggleAutoListenAfterQuestion: (Boolean) -> Unit,
     onSaveIdleMinutes: (Int) -> Unit,
@@ -84,6 +100,9 @@ fun SettingsScreen(
     }
     var webhookUrlText by rememberSaveable(settings.webhookUrl) {
         mutableStateOf(settings.webhookUrl)
+    }
+    var kokoroServerUrlText by rememberSaveable(settings.kokoroServerUrl) {
+        mutableStateOf(settings.kokoroServerUrl)
     }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -131,31 +150,241 @@ fun SettingsScreen(
             }
         }
 
-        // Voice Replies
+        // Voice Replies & Kokoro-82M Neural TTS
         item {
             NivaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Voice replies",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "NIVA हर जवाब को स्वाभाविक महिला आवाज़ में तुरंत बोलेगी",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Kokoro-82M & Voice Replies",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "NIVA हर जवाब को फ्री Kokoro-82M महिला आवाज़ में तुरंत बोलेगी (कोई कोटा नहीं)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.voiceRepliesEnabled,
+                            onCheckedChange = onToggleVoiceReplies,
+                            modifier = Modifier.testTag("voice_replies_switch")
                         )
                     }
-                    Switch(
-                        checked = settings.voiceRepliesEnabled,
-                        onCheckedChange = onToggleVoiceReplies,
-                        modifier = Modifier.testTag("voice_replies_switch")
+
+                    HorizontalDivider(color = NivaLine)
+
+                    Text(
+                        text = "वॉइस इंजन चुनें",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+
+                    VoiceEngineMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = settings.voiceEngineMode == mode,
+                                onClick = { onSelectVoiceEngineMode(mode) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (settings.voiceEngineMode != VoiceEngineMode.SYSTEM_TTS) {
+                        HorizontalDivider(color = NivaLine)
+
+                        Text(
+                            text = "Kokoro-82M आवाज़ चुनें",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KokoroVoicePreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = settings.kokoroVoiceId == preset.id,
+                                    onClick = { onSelectKokoroVoiceId(preset.id) },
+                                    label = { Text(preset.label) }
+                                )
+                            }
+                        }
+
+                        val selectedVoicePreset = KokoroVoicePreset.entries.firstOrNull {
+                            it.id == settings.kokoroVoiceId
+                        } ?: KokoroVoicePreset.HF_ALPHA
+                        Text(
+                            text = "✦ ${selectedVoicePreset.hintHindi}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NivaCyan
+                        )
+
+                        Text(
+                            text = "बोलने की गति (Speed)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KokoroSpeedPresets.forEach { speed ->
+                                FilterChip(
+                                    selected = abs(settings.kokoroSpeechSpeed - speed) < 0.03f,
+                                    onClick = { onSelectKokoroSpeechSpeed(speed) },
+                                    label = { Text("${speed}x") }
+                                )
+                            }
+                        }
+                    }
+
+                    if (settings.voiceEngineMode == VoiceEngineMode.KOKORO_ON_DEVICE) {
+                        HorizontalDivider(color = NivaLine)
+                        when (kokoroDownloadState) {
+                            is KokoroDownloadState.Ready -> {
+                                Text(
+                                    text = "✓ Kokoro-82M मॉडल तैयार है (100% ऑफलाइन · बिना इंटरनेट चलता है)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NivaGreen
+                                )
+                            }
+
+                            is KokoroDownloadState.Downloading -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Kokoro-82M डाउनलोड हो रहा है: ${kokoroDownloadState.label} (${kokoroDownloadState.progressPercent}%)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NivaCyan
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { (kokoroDownloadState.progressPercent / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            is KokoroDownloadState.NotDownloaded -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "पहली बार के लिए Kokoro-82M (~93 MB) ऑफलाइन मॉडल डाउनलोड करना होगा (तब तक लोकल वॉइस चलेगी)।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(
+                                        onClick = onDownloadOrRetryKokoro,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("download_kokoro_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Download Kokoro-82M model"
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Kokoro-82M डाउनलोड करें (~93 MB)")
+                                    }
+                                }
+                            }
+
+                            is KokoroDownloadState.Error -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = kokoroDownloadState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Button(
+                                        onClick = onDownloadOrRetryKokoro,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("retry_kokoro_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Retry Kokoro-82M download"
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Kokoro-82M फिर डाउनलोड करें")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (settings.voiceEngineMode == VoiceEngineMode.KOKORO_SERVER) {
+                        HorizontalDivider(color = NivaLine)
+                        OutlinedTextField(
+                            value = kokoroServerUrlText,
+                            onValueChange = { kokoroServerUrlText = it },
+                            label = { Text("Kokoro-FastAPI Server URL") },
+                            placeholder = { Text("http://192.168.1.10:8880") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = NivaPanel,
+                                unfocusedContainerColor = NivaPanel,
+                                focusedBorderColor = NivaViolet,
+                                unfocusedBorderColor = NivaLine
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("kokoro_server_url_input")
+                        )
+                        OutlinedButton(
+                            onClick = { onSaveKokoroServerUrl(kokoroServerUrlText) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_kokoro_server_url_button")
+                        ) {
+                            Text("Kokoro Server URL सेव करें")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onTestKokoroVoice,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("test_kokoro_voice_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Test Kokoro-82M voice"
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Kokoro आवाज़ टेस्ट करें")
+                    }
                 }
             }
         }

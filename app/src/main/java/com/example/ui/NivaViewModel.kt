@@ -13,6 +13,7 @@ import com.example.data.model.NivaTask
 import com.example.data.model.ProactiveTopic
 import com.example.data.model.ResearchReport
 import com.example.data.model.UiState
+import com.example.data.model.VoiceEngineMode
 import com.example.data.preferences.CompanionPreferences
 import com.example.data.remote.NivaContextTurn
 import com.example.data.repository.ChatStreamEvent
@@ -23,6 +24,7 @@ import com.example.control.NivaAccessibilityService
 import com.example.control.NivaAiCursorRouter
 import com.example.control.NivaDeviceController
 import com.example.notifications.NivaNotificationHelper
+import com.example.voice.KokoroDownloadState
 import com.example.voice.NivaVoiceManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -128,6 +130,7 @@ class NivaViewModel(
 
     val isListening: StateFlow<Boolean> = voiceManager.isListening
     val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
+    val kokoroDownloadState: StateFlow<KokoroDownloadState> = voiceManager.kokoroDownloadState
     val isAccessibilityEnabled: StateFlow<Boolean> = NivaAccessibilityService.isConnected
     val isAutomating: StateFlow<Boolean> = deviceController.isAutomating
     val automationStatus: StateFlow<String?> = deviceController.automationStatus
@@ -168,6 +171,12 @@ class NivaViewModel(
         voiceManager.warmUp()
         viewModelScope.launch {
             settings.collect { current ->
+                voiceManager.updateKokoroConfig(
+                    mode = current.voiceEngineMode,
+                    voiceId = current.kokoroVoiceId,
+                    serverUrl = current.kokoroServerUrl,
+                    speed = current.kokoroSpeechSpeed
+                )
                 if (!current.proactiveEnabled) {
                     _proactiveStatusText.value = "खुद बातचीत: बंद"
                 } else if (_proactiveStatusText.value == "खुद बातचीत: बंद" ||
@@ -619,6 +628,46 @@ class NivaViewModel(
             if (!enabled) voiceManager.stopSpeaking()
             _toastEvents.tryEmit(if (enabled) "Voice replies enabled" else "Voice replies disabled")
         }
+    }
+
+    fun setVoiceEngineMode(mode: VoiceEngineMode) {
+        viewModelScope.launch {
+            prefs.setVoiceEngineMode(mode)
+            _toastEvents.tryEmit("वॉइस इंजन: ${mode.label}")
+        }
+    }
+
+    fun setKokoroVoiceId(voiceId: String) {
+        viewModelScope.launch {
+            prefs.setKokoroVoiceId(voiceId)
+            _toastEvents.tryEmit("Kokoro आवाज़ चुनी गई: $voiceId")
+        }
+    }
+
+    fun setKokoroServerUrl(url: String) {
+        viewModelScope.launch {
+            prefs.setKokoroServerUrl(url)
+            _toastEvents.tryEmit("Kokoro-FastAPI URL सेव किया गया")
+        }
+    }
+
+    fun setKokoroSpeechSpeed(speed: Float) {
+        viewModelScope.launch {
+            prefs.setKokoroSpeechSpeed(speed)
+        }
+    }
+
+    fun downloadOrRetryKokoro() {
+        voiceManager.downloadKokoroModel(forceRetry = true)
+        _toastEvents.tryEmit("Kokoro-82M मॉडल डाउनलोड शुरू किया जा रहा है…")
+    }
+
+    fun testKokoroVoice() {
+        val sample = "नमस्ते! मैं निवा हूँ। अब मैं Kokoro 82M की मधुर आवाज़ में बिल्कुल मुफ्त बोल रही हूँ।"
+        voiceManager.speak(
+            text = sample,
+            onError = { err -> _toastEvents.tryEmit(err) }
+        )
     }
 
     fun setProactiveEnabled(enabled: Boolean) {

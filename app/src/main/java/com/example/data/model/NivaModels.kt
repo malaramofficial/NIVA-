@@ -77,6 +77,27 @@ enum class ProactiveTopic(val hindiLabel: String) {
     DAILY_WELLBEING("दिनचर्या और मदद")
 }
 
+enum class VoiceEngineMode(val label: String, val description: String) {
+    KOKORO_ON_DEVICE(
+        "Kokoro-82M (On-Device Free AI)",
+        "100% ऑफलाइन, फ्री और अनलिमिटेड ह्यूमन-लाइक आवाज़ (hf_alpha)"
+    ),
+    KOKORO_SERVER(
+        "Kokoro-82M FastAPI Server",
+        "आपके अपने Kokoro-FastAPI (/v1/audio/speech) सर्वर से"
+    ),
+    SYSTEM_TTS(
+        "Android System Voice",
+        "डिवाइस की बिल्ट-इन ऑफलाइन वॉइस"
+    )
+}
+
+enum class KokoroVoicePreset(val id: String, val label: String, val hintHindi: String) {
+    HF_ALPHA("hf_alpha", "Alpha (Hindi Female)", "मधुर और स्पष्ट हिंदी महिला आवाज़"),
+    HF_BETA("hf_beta", "Beta (Hindi Female)", "सौम्य और भावपूर्ण हिंदी महिला आवाज़"),
+    AF_HEART("af_heart", "Heart (English Female)", "नेचुरल अंग्रेज़ी/हिंग्लिश महिला आवाज़")
+}
+
 data class CompanionSettings(
     val voiceRepliesEnabled: Boolean = true,
     val proactiveEnabled: Boolean = true,
@@ -85,7 +106,11 @@ data class CompanionSettings(
     val aiEngineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK,
     val webhookUrl: String = DEFAULT_NIVA_WEBHOOK_URL,
     val sessionId: String = "",
-    val lastProactiveTimestamp: Long = 0L
+    val lastProactiveTimestamp: Long = 0L,
+    val voiceEngineMode: VoiceEngineMode = VoiceEngineMode.KOKORO_ON_DEVICE,
+    val kokoroVoiceId: String = KokoroVoicePreset.HF_ALPHA.id,
+    val kokoroServerUrl: String = "",
+    val kokoroSpeechSpeed: Float = 1.0f
 ) {
     companion object {
         const val DEFAULT_NIVA_WEBHOOK_URL = "https://malaramofficial.app.n8n.cloud/webhook/niva-chat"

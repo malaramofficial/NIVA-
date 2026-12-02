@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,16 +21,29 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.data.model.KokoroVoicePreset
+import com.example.data.model.VoiceEngineMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 class NivaVoiceManager(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val kokoroModelManager = KokoroModelManager(appContext)
+    private val kokoroEngine = KokoroOnnxEngine(kokoroModelManager)
+
+    val kokoroDownloadState: StateFlow<KokoroDownloadState> = kokoroModelManager.state
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -36,10 +51,31 @@ class NivaVoiceManager(context: Context) {
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
+    @Volatile
+    private var activeVoiceEngineMode: VoiceEngineMode = VoiceEngineMode.KOKORO_ON_DEVICE
+
+    @Volatile
+    private var activeKokoroVoiceId: String = KokoroVoicePreset.HF_ALPHA.id
+
+    @Volatile
+    private var activeKokoroServerUrl: String = ""
+
+    @Volatile
+    private var activeKokoroSpeechSpeed: Float = 1.0f
+
     private val speechAudioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
+
+    private val synthExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "NivaKokoroSynth").apply { isDaemon = true }
+    }
+    private val playbackGeneration = AtomicInteger(0)
+    private val audioTrackLock = Any()
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -67,9 +103,44 @@ class NivaVoiceManager(context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun updateKokoroConfig(
+        mode: VoiceEngineMode,
+        voiceId: String,
+        serverUrl: String,
+        speed: Float
+    ) {
+        activeVoiceEngineMode = mode
+        activeKokoroVoiceId = voiceId.trim().ifEmpty { KokoroVoicePreset.HF_ALPHA.id }
+        activeKokoroServerUrl = serverUrl.trim()
+        activeKokoroSpeechSpeed = speed.coerceIn(0.75f, 1.35f)
+
+        if (mode == VoiceEngineMode.KOKORO_ON_DEVICE) {
+            kokoroModelManager.startDownloadIfNeeded(forceRetry = false)
+            if (kokoroEngine.isOnDeviceReady(activeKokoroVoiceId)) {
+                runCatching {
+                    synthExecutor.execute {
+                        kokoroEngine.warmUpSessionIfDownloaded()
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadKokoroModel(forceRetry: Boolean = true) {
+        kokoroModelManager.startDownloadIfNeeded(forceRetry = forceRetry)
+    }
+
     fun warmUp() {
         mainHandler.post {
             ensureTtsInitialized()
+        }
+        if (activeVoiceEngineMode == VoiceEngineMode.KOKORO_ON_DEVICE) {
+            kokoroModelManager.startDownloadIfNeeded(forceRetry = false)
+            runCatching {
+                synthExecutor.execute {
+                    kokoroEngine.warmUpSessionIfDownloaded()
+                }
+            }
         }
     }
 
@@ -83,23 +154,490 @@ class NivaVoiceManager(context: Context) {
 
         mainHandler.post {
             stopSpeakingInternal(abandonFocus = false)
+            val generation = playbackGeneration.incrementAndGet()
             _isSpeaking.value = true
 
-            if (!ttsReady) {
-                pendingText = cleaned
-                pendingOnError = onError
-                pendingOnDone = onDone
-                ensureTtsInitialized()
-                return@post
-            }
+            val mode = activeVoiceEngineMode
+            val voiceId = activeKokoroVoiceId
+            val serverUrl = activeKokoroServerUrl
+            val speed = activeKokoroSpeechSpeed
 
-            speakNow(
-                cleaned = cleaned,
-                preferOfflineVoice = false,
-                onError = onError,
-                onDone = onDone
-            )
+            when (mode) {
+                VoiceEngineMode.KOKORO_ON_DEVICE -> {
+                    if (kokoroEngine.isOnDeviceReady(voiceId)) {
+                        launchKokoroOnDeviceSpeech(
+                            cleaned = cleaned,
+                            generation = generation,
+                            voiceId = voiceId,
+                            speed = speed,
+                            onError = onError,
+                            onDone = onDone
+                        )
+                    } else {
+                        // Start/continue Kokoro-82M download while bridging with instant local TTS
+                        kokoroModelManager.startDownloadIfNeeded(forceRetry = false)
+                        speakViaAndroidTts(
+                            cleaned = cleaned,
+                            onError = onError,
+                            onDone = onDone
+                        )
+                    }
+                }
+
+                VoiceEngineMode.KOKORO_SERVER -> {
+                    if (serverUrl.isNotBlank()) {
+                        launchKokoroServerSpeech(
+                            cleaned = cleaned,
+                            generation = generation,
+                            serverUrl = serverUrl,
+                            voiceId = voiceId,
+                            speed = speed,
+                            onError = onError,
+                            onDone = onDone
+                        )
+                    } else if (kokoroEngine.isOnDeviceReady(voiceId)) {
+                        launchKokoroOnDeviceSpeech(
+                            cleaned = cleaned,
+                            generation = generation,
+                            voiceId = voiceId,
+                            speed = speed,
+                            onError = onError,
+                            onDone = onDone
+                        )
+                    } else {
+                        speakViaAndroidTts(
+                            cleaned = cleaned,
+                            onError = onError,
+                            onDone = onDone
+                        )
+                    }
+                }
+
+                VoiceEngineMode.SYSTEM_TTS -> {
+                    speakViaAndroidTts(
+                        cleaned = cleaned,
+                        onError = onError,
+                        onDone = onDone
+                    )
+                }
+            }
         }
+    }
+
+    private fun launchKokoroOnDeviceSpeech(
+        cleaned: String,
+        generation: Int,
+        voiceId: String,
+        speed: Float,
+        onError: ((String) -> Unit)?,
+        onDone: (() -> Unit)?
+    ) {
+        requestSpeechAudioFocus()
+        runCatching {
+            synthExecutor.execute {
+                if (playbackGeneration.get() != generation) return@execute
+
+                val segments = splitIntoSpeechSegments(cleaned, nextMaxChars = 240)
+                var track: AudioTrack? = null
+                var totalFramesWritten = 0L
+                var anyAudioPlayed = false
+
+                try {
+                    for ((index, segment) in segments.withIndex()) {
+                        if (playbackGeneration.get() != generation) return@execute
+
+                        val samples = kokoroEngine.synthesizeOnDevice(
+                            text = segment,
+                            voiceId = voiceId,
+                            speed = speed
+                        )
+
+                        if (playbackGeneration.get() != generation) return@execute
+                        if (samples == null || samples.isEmpty()) {
+                            continue
+                        }
+
+                        if (track == null) {
+                            track = createStreamingAudioTrack(KokoroOnnxEngine.SAMPLE_RATE)
+                            if (track == null) break
+                            synchronized(audioTrackLock) {
+                                if (playbackGeneration.get() != generation) {
+                                    runCatching { track.release() }
+                                    return@execute
+                                }
+                                activeAudioTrack = track
+                            }
+                            track.play()
+                        }
+
+                        val pcm = floatToPcm16(samples)
+                        val written = writeAllPcm(track, pcm, generation)
+                        if (written > 0) {
+                            totalFramesWritten += written
+                            anyAudioPlayed = true
+                        }
+
+                        if (index < segments.lastIndex && playbackGeneration.get() == generation) {
+                            // Brief 110 ms pause between sentences for natural breathing cadence
+                            val silence = ShortArray((KokoroOnnxEngine.SAMPLE_RATE * 0.11f).toInt())
+                            totalFramesWritten += writeAllPcm(track, silence, generation)
+                        }
+                    }
+
+                    if (!anyAudioPlayed) {
+                        if (playbackGeneration.get() == generation) {
+                            mainHandler.post {
+                                if (playbackGeneration.get() == generation) {
+                                    Log.w(TAG, "Kokoro-82M produced empty audio, bridging to system TTS")
+                                    speakViaAndroidTts(cleaned, onError, onDone)
+                                }
+                            }
+                        }
+                        return@execute
+                    }
+
+                    waitForAudioTrackDrain(
+                        track = track,
+                        totalFramesWritten = totalFramesWritten,
+                        sampleRate = KokoroOnnxEngine.SAMPLE_RATE,
+                        generation = generation
+                    )
+
+                    if (playbackGeneration.get() == generation) {
+                        mainHandler.post {
+                            if (playbackGeneration.get() == generation) {
+                                _isSpeaking.value = false
+                                abandonSpeechAudioFocus()
+                                onDone?.invoke()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Kokoro-82M on-device playback failed", e)
+                    if (playbackGeneration.get() == generation) {
+                        mainHandler.post {
+                            if (playbackGeneration.get() == generation) {
+                                speakViaAndroidTts(cleaned, onError, onDone)
+                            }
+                        }
+                    }
+                } finally {
+                    releaseAudioTrack(track)
+                }
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to schedule Kokoro on-device synthesis", err)
+            speakViaAndroidTts(cleaned, onError, onDone)
+        }
+    }
+
+    private fun launchKokoroServerSpeech(
+        cleaned: String,
+        generation: Int,
+        serverUrl: String,
+        voiceId: String,
+        speed: Float,
+        onError: ((String) -> Unit)?,
+        onDone: (() -> Unit)?
+    ) {
+        requestSpeechAudioFocus()
+        runCatching {
+            synthExecutor.execute {
+                if (playbackGeneration.get() != generation) return@execute
+
+                val segments = splitIntoSpeechSegments(cleaned, nextMaxChars = 240)
+                var track: AudioTrack? = null
+                var trackSampleRate = KokoroOnnxEngine.SAMPLE_RATE
+                var totalFramesWritten = 0L
+                var anyAudioPlayed = false
+
+                try {
+                    for ((index, segment) in segments.withIndex()) {
+                        if (playbackGeneration.get() != generation) return@execute
+
+                        val wavResult = kokoroEngine.synthesizeViaFastApi(
+                            baseUrl = serverUrl,
+                            text = segment,
+                            voiceId = voiceId,
+                            speed = speed
+                        )
+                        if (playbackGeneration.get() != generation) return@execute
+
+                        val wavBytes = wavResult.getOrNull()
+                        val parsed = wavBytes?.let { parseWavPcm16(it) }
+                        if (parsed == null) {
+                            if (index == 0) {
+                                fallbackAfterServerFailure(
+                                    cleaned = cleaned,
+                                    generation = generation,
+                                    voiceId = voiceId,
+                                    speed = speed,
+                                    reason = wavResult.exceptionOrNull()?.localizedMessage,
+                                    onError = onError,
+                                    onDone = onDone
+                                )
+                                return@execute
+                            }
+                            continue
+                        }
+
+                        val (sampleRate, pcm) = parsed
+                        if (track == null || sampleRate != trackSampleRate) {
+                            releaseAudioTrack(track)
+                            trackSampleRate = sampleRate
+                            track = createStreamingAudioTrack(sampleRate)
+                            if (track == null) break
+                            synchronized(audioTrackLock) {
+                                if (playbackGeneration.get() != generation) {
+                                    runCatching { track.release() }
+                                    return@execute
+                                }
+                                activeAudioTrack = track
+                            }
+                            track.play()
+                        }
+
+                        val written = writeAllPcm(track, pcm, generation)
+                        if (written > 0) {
+                            totalFramesWritten += written
+                            anyAudioPlayed = true
+                        }
+                    }
+
+                    if (!anyAudioPlayed) {
+                        fallbackAfterServerFailure(
+                            cleaned = cleaned,
+                            generation = generation,
+                            voiceId = voiceId,
+                            speed = speed,
+                            reason = "Kokoro server से ऑडियो नहीं मिला।",
+                            onError = onError,
+                            onDone = onDone
+                        )
+                        return@execute
+                    }
+
+                    waitForAudioTrackDrain(
+                        track = track,
+                        totalFramesWritten = totalFramesWritten,
+                        sampleRate = trackSampleRate,
+                        generation = generation
+                    )
+
+                    if (playbackGeneration.get() == generation) {
+                        mainHandler.post {
+                            if (playbackGeneration.get() == generation) {
+                                _isSpeaking.value = false
+                                abandonSpeechAudioFocus()
+                                onDone?.invoke()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Kokoro-FastAPI playback error", e)
+                    fallbackAfterServerFailure(
+                        cleaned = cleaned,
+                        generation = generation,
+                        voiceId = voiceId,
+                        speed = speed,
+                        reason = e.localizedMessage,
+                        onError = onError,
+                        onDone = onDone
+                    )
+                } finally {
+                    releaseAudioTrack(track)
+                }
+            }
+        }.onFailure {
+            speakViaAndroidTts(cleaned, onError, onDone)
+        }
+    }
+
+    private fun fallbackAfterServerFailure(
+        cleaned: String,
+        generation: Int,
+        voiceId: String,
+        speed: Float,
+        reason: String?,
+        onError: ((String) -> Unit)?,
+        onDone: (() -> Unit)?
+    ) {
+        if (playbackGeneration.get() != generation) return
+        mainHandler.post {
+            if (playbackGeneration.get() != generation) return@post
+            if (kokoroEngine.isOnDeviceReady(voiceId)) {
+                launchKokoroOnDeviceSpeech(
+                    cleaned = cleaned,
+                    generation = generation,
+                    voiceId = voiceId,
+                    speed = speed,
+                    onError = onError,
+                    onDone = onDone
+                )
+            } else {
+                if (!reason.isNullOrBlank()) {
+                    Log.w(TAG, "Kokoro server unavailable ($reason), using system TTS")
+                }
+                speakViaAndroidTts(cleaned, onError, onDone)
+            }
+        }
+    }
+
+    private fun createStreamingAudioTrack(sampleRate: Int): AudioTrack? {
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(sampleRate / 4 * 2)
+
+        return runCatching {
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+
+            AudioTrack.Builder()
+                .setAudioAttributes(speechAudioAttributes)
+                .setAudioFormat(format)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(minBuf * 2)
+                .build()
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to create AudioTrack at $sampleRate Hz", err)
+        }.getOrNull()
+    }
+
+    private fun writeAllPcm(
+        track: AudioTrack,
+        pcm: ShortArray,
+        generation: Int
+    ): Int {
+        var offset = 0
+        while (offset < pcm.size && playbackGeneration.get() == generation) {
+            val chunk = (pcm.size - offset).coerceAtMost(4096)
+            val written = track.write(pcm, offset, chunk, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) break
+            offset += written
+        }
+        return offset
+    }
+
+    private fun waitForAudioTrackDrain(
+        track: AudioTrack?,
+        totalFramesWritten: Long,
+        sampleRate: Int,
+        generation: Int
+    ) {
+        if (track == null || totalFramesWritten <= 0L) return
+        val maxWaitMs = ((totalFramesWritten * 1000L) / sampleRate.coerceAtLeast(8000)) + 450L
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (playbackGeneration.get() == generation && System.currentTimeMillis() < deadline) {
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(totalFramesWritten)
+            if (head >= totalFramesWritten) break
+            try {
+                Thread.sleep(25L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+    }
+
+    private fun releaseAudioTrack(track: AudioTrack?) {
+        if (track == null) return
+        synchronized(audioTrackLock) {
+            if (activeAudioTrack === track) {
+                activeAudioTrack = null
+            }
+        }
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+            }
+            track.flush()
+            track.release()
+        }
+    }
+
+    private fun floatToPcm16(samples: FloatArray): ShortArray {
+        val out = ShortArray(samples.size)
+        for (i in samples.indices) {
+            val clamped = samples[i].coerceIn(-1.0f, 1.0f)
+            out[i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+        return out
+    }
+
+    private fun parseWavPcm16(wavBytes: ByteArray): Pair<Int, ShortArray>? {
+        if (wavBytes.size < 44) return null
+        val buf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (wavBytes[0] != 'R'.code.toByte() ||
+            wavBytes[1] != 'I'.code.toByte() ||
+            wavBytes[2] != 'F'.code.toByte() ||
+            wavBytes[3] != 'F'.code.toByte()
+        ) {
+            return null
+        }
+
+        var pos = 12
+        var sampleRate = KokoroOnnxEngine.SAMPLE_RATE
+        var channels = 1
+        var bitsPerSample = 16
+        var dataOffset = -1
+        var dataSize = 0
+
+        while (pos + 8 <= wavBytes.size) {
+            val id = String(wavBytes, pos, 4, Charsets.US_ASCII)
+            val chunkSize = buf.getInt(pos + 4).coerceAtLeast(0)
+            val payloadPos = pos + 8
+            if (id == "fmt " && payloadPos + 16 <= wavBytes.size) {
+                channels = buf.getShort(payloadPos + 2).toInt().coerceAtLeast(1)
+                sampleRate = buf.getInt(payloadPos + 4).coerceIn(8000, 48000)
+                bitsPerSample = buf.getShort(payloadPos + 14).toInt()
+            } else if (id == "data") {
+                dataOffset = payloadPos
+                dataSize = chunkSize.coerceAtMost(wavBytes.size - payloadPos)
+                break
+            }
+            pos = payloadPos + chunkSize + (chunkSize and 1)
+        }
+
+        if (dataOffset < 0 || dataSize <= 1 || bitsPerSample != 16) return null
+        val totalShorts = dataSize / 2
+        val raw = ShortArray(totalShorts)
+        ByteBuffer.wrap(wavBytes, dataOffset, totalShorts * 2)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .asShortBuffer()
+            .get(raw)
+
+        val mono = if (channels == 1) {
+            raw
+        } else {
+            val frames = totalShorts / channels
+            ShortArray(frames) { frame -> raw[frame * channels] }
+        }
+        return sampleRate to mono
+    }
+
+    private fun speakViaAndroidTts(
+        cleaned: String,
+        onError: ((String) -> Unit)?,
+        onDone: (() -> Unit)?
+    ) {
+        if (!ttsReady) {
+            pendingText = cleaned
+            pendingOnError = onError
+            pendingOnDone = onDone
+            ensureTtsInitialized()
+            return
+        }
+
+        speakNow(
+            cleaned = cleaned,
+            preferOfflineVoice = false,
+            onError = onError,
+            onDone = onDone
+        )
     }
 
     private fun ensureTtsInitialized(forceDefaultEngine: Boolean = false) {
@@ -148,7 +686,7 @@ class NivaVoiceManager(context: Context) {
                     pendingText = null
                     pendingOnError = null
                     pendingOnDone = null
-                    errCb?.invoke("इस डिवाइस पर फ्री वॉइस इंजन चालू नहीं हो पाया। कृपया डिवाइस सेटिंग्स में Google Speech Services जांचें।")
+                    errCb?.invoke("इस डिवाइस पर वॉइस इंजन चालू नहीं हो पाया। Kokoro-82M मॉडल डाउनलोड हो जाने पर यह अपने आप चलेगा।")
                 }
             }
         }
@@ -346,7 +884,6 @@ class NivaVoiceManager(context: Context) {
             }
         }
 
-        // Gentle feminine warmth & natural conversational pace
         runCatching { engine.setPitch(1.06f) }
         runCatching { engine.setSpeechRate(0.97f) }
     }
@@ -357,7 +894,6 @@ class NivaVoiceManager(context: Context) {
         val lang = voice.locale.language.lowercase(Locale.ROOT)
         val country = voice.locale.country.uppercase(Locale.ROOT)
 
-        // Language preference: Hindi first, then Indian English
         when {
             lang == "hi" && country == "IN" -> score += 120
             lang == "hi" -> score += 100
@@ -365,7 +901,6 @@ class NivaVoiceManager(context: Context) {
             lang == "en" -> score += 20
         }
 
-        // Google TTS female Hindi/Indian voices (hia & hie are the sweet female Hindi voices)
         if (name.contains("hia") || name.contains("hie") || name.contains("ena") || name.contains("ene")) {
             score += 90
         }
@@ -376,7 +911,6 @@ class NivaVoiceManager(context: Context) {
             score += 65
         }
 
-        // Strongly penalize known male voices (hib/hic/hid are male Hindi voices in Google TTS)
         if (name.contains("hib") || name.contains("hic") || name.contains("hid") ||
             name.contains("enb") || name.contains("enc") || name.contains("end") ||
             name.contains("male") || name.contains("m00") ||
@@ -385,7 +919,6 @@ class NivaVoiceManager(context: Context) {
             score -= 150
         }
 
-        // Voice quality (Google network/HD voices sound far smoother & more human-like!)
         score += when (voice.quality) {
             Voice.QUALITY_VERY_HIGH -> 55
             Voice.QUALITY_HIGH -> 38
@@ -393,12 +926,10 @@ class NivaVoiceManager(context: Context) {
             else -> -25
         }
 
-        // Among high-quality voices, slight speed boost for local offline voice so it speaks instantaneously
         if (!voice.isNetworkConnectionRequired && voice.quality >= Voice.QUALITY_HIGH) {
             score += 18
         }
 
-        // Prefer lower latency voices
         if (voice.latency <= Voice.LATENCY_NORMAL) {
             score += 8
         }
@@ -465,6 +996,20 @@ class NivaVoiceManager(context: Context) {
     }
 
     private fun stopSpeakingInternal(abandonFocus: Boolean) {
+        playbackGeneration.incrementAndGet()
+        synchronized(audioTrackLock) {
+            val track = activeAudioTrack
+            activeAudioTrack = null
+            if (track != null) {
+                runCatching {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                    }
+                    track.flush()
+                    track.release()
+                }
+            }
+        }
         pendingText = null
         pendingOnError = null
         pendingOnDone = null
@@ -586,11 +1131,16 @@ class NivaVoiceManager(context: Context) {
                 tts?.shutdown()
                 tts = null
                 ttsReady = false
+                kokoroEngine.release()
+                synthExecutor.shutdownNow()
             }
         }
     }
 
-    private fun splitIntoSpeechSegments(text: String): List<String> {
+    private fun splitIntoSpeechSegments(
+        text: String,
+        nextMaxChars: Int = NEXT_SEGMENT_MAX_CHARS
+    ): List<String> {
         if (text.length <= FIRST_SEGMENT_MAX_CHARS) return listOf(text)
 
         val sentences = text
@@ -604,7 +1154,7 @@ class NivaVoiceManager(context: Context) {
         val current = StringBuilder()
 
         for (sentence in sentences) {
-            val limit = if (segments.isEmpty()) FIRST_SEGMENT_MAX_CHARS else NEXT_SEGMENT_MAX_CHARS
+            val limit = if (segments.isEmpty()) FIRST_SEGMENT_MAX_CHARS else nextMaxChars
             if (current.isNotEmpty() && current.length + sentence.length + 1 > limit) {
                 segments.add(current.toString().trim())
                 current.clear()

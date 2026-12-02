@@ -141,6 +141,7 @@ fun AppContent() {
     val streamingReply by viewModel.streamingReply.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val kokoroDownloadState by viewModel.kokoroDownloadState.collectAsStateWithLifecycle()
     val presence by viewModel.presence.collectAsStateWithLifecycle()
     val companionStatusText by viewModel.companionStatusText.collectAsStateWithLifecycle()
     val proactiveStatusText by viewModel.proactiveStatusText.collectAsStateWithLifecycle()
@@ -299,6 +300,9 @@ fun AppContent() {
                                 isAutomating = isAutomating,
                                 automationStatus = automationStatus,
                                 showAccessibilitySetupPrompt = showAccessibilitySetupPrompt,
+                                voiceEngineMode = settings.voiceEngineMode,
+                                kokoroDownloadState = kokoroDownloadState,
+                                onDownloadOrRetryKokoro = viewModel::downloadOrRetryKokoro,
                                 onSendMessage = viewModel::sendChatMessage,
                                 onToggleVoiceInput = viewModel::toggleVoiceInput,
                                 onToggleAutoListenAfterQuestion = viewModel::setAutoListenAfterQuestion,
@@ -359,10 +363,17 @@ fun AppContent() {
                         composable(NivaRoutes.SETTINGS) {
                             SettingsScreen(
                                 settings = settings,
+                                kokoroDownloadState = kokoroDownloadState,
                                 isAccessibilityEnabled = isAccessibilityEnabled,
                                 showBackButton = !isWideScreen,
                                 onBack = { navController.popBackStack() },
                                 onToggleVoiceReplies = viewModel::setVoiceRepliesEnabled,
+                                onSelectVoiceEngineMode = viewModel::setVoiceEngineMode,
+                                onSelectKokoroVoiceId = viewModel::setKokoroVoiceId,
+                                onSaveKokoroServerUrl = viewModel::setKokoroServerUrl,
+                                onSelectKokoroSpeechSpeed = viewModel::setKokoroSpeechSpeed,
+                                onDownloadOrRetryKokoro = viewModel::downloadOrRetryKokoro,
+                                onTestKokoroVoice = viewModel::testKokoroVoice,
                                 onToggleProactive = viewModel::setProactiveEnabled,
                                 onToggleAutoListenAfterQuestion = viewModel::setAutoListenAfterQuestion,
                                 onSaveIdleMinutes = viewModel::saveIdleMinutes,

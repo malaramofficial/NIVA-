@@ -78,6 +78,7 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.CompanionPresence
 import com.example.data.model.NivaMessage
 import com.example.data.model.ProactiveTopic
+import com.example.data.model.VoiceEngineMode
 import com.example.ui.components.NivaGlassCard
 import com.example.ui.components.NivaHologram
 import com.example.ui.components.NivaMiniOrb
@@ -91,6 +92,7 @@ import com.example.ui.theme.NivaPink
 import com.example.ui.theme.NivaSurfaceCard
 import com.example.ui.theme.NivaViolet
 import com.example.ui.theme.NivaVioletDeep
+import com.example.voice.KokoroDownloadState
 
 private data class QuickPromptItem(
     val label: String,
@@ -127,6 +129,9 @@ fun ChatScreen(
     isAutomating: Boolean,
     automationStatus: String?,
     showAccessibilitySetupPrompt: Boolean,
+    voiceEngineMode: VoiceEngineMode,
+    kokoroDownloadState: KokoroDownloadState,
+    onDownloadOrRetryKokoro: () -> Unit,
     onSendMessage: (String) -> Unit,
     onToggleVoiceInput: () -> Unit,
     onToggleAutoListenAfterQuestion: (Boolean) -> Unit,
@@ -572,6 +577,66 @@ fun ChatScreen(
                                         else -> NivaCyan
                                     }
                                 )
+                            }
+                        }
+
+                        if (voiceEngineMode == VoiceEngineMode.KOKORO_ON_DEVICE) {
+                            Surface(
+                                onClick = {
+                                    when (kokoroDownloadState) {
+                                        is KokoroDownloadState.Ready -> onOpenSettings()
+                                        is KokoroDownloadState.Downloading -> onOpenSettings()
+                                        is KokoroDownloadState.NotDownloaded,
+                                        is KokoroDownloadState.Error -> onDownloadOrRetryKokoro()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = when (kokoroDownloadState) {
+                                    is KokoroDownloadState.Ready -> NivaGreen.copy(alpha = 0.16f)
+                                    is KokoroDownloadState.Downloading -> NivaCyan.copy(alpha = 0.16f)
+                                    is KokoroDownloadState.Error -> NivaPink.copy(alpha = 0.18f)
+                                    is KokoroDownloadState.NotDownloaded -> NivaPanel
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    when (kokoroDownloadState) {
+                                        is KokoroDownloadState.Ready -> NivaGreen.copy(alpha = 0.65f)
+                                        is KokoroDownloadState.Downloading -> NivaCyan.copy(alpha = 0.65f)
+                                        is KokoroDownloadState.Error -> NivaPink
+                                        is KokoroDownloadState.NotDownloaded -> NivaLine
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("kokoro_status_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = "Kokoro-82M voice status",
+                                        tint = when (kokoroDownloadState) {
+                                            is KokoroDownloadState.Ready -> NivaGreen
+                                            is KokoroDownloadState.Downloading -> NivaCyan
+                                            is KokoroDownloadState.Error -> NivaPink
+                                            is KokoroDownloadState.NotDownloaded -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when (kokoroDownloadState) {
+                                            is KokoroDownloadState.Ready -> "Kokoro-82M: सक्रिय"
+                                            is KokoroDownloadState.Downloading -> "Kokoro: ${kokoroDownloadState.progressPercent}%"
+                                            is KokoroDownloadState.Error -> "Kokoro: फिर कोशिश करें"
+                                            is KokoroDownloadState.NotDownloaded -> "Kokoro डाउनलोड करें"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
