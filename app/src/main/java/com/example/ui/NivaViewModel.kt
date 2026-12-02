@@ -308,17 +308,14 @@ class NivaViewModel(
             try {
                 val currentSettings = settings.value
                 val recentHistory = buildRecentConversation()
-                val instantCmd = deviceController.detectCommand(text)
-                val routedResult = if (instantCmd == null) {
-                    deviceController.resolveWithAiCursor(text, recentHistory)
-                } else {
-                    null
-                }
-                val deviceCmd = instantCmd ?: routedResult?.command
+                // Deterministic device intents are handled locally. All natural-language
+                // AI intent routing goes through the configured n8n webhook below.
+                // This prevents a hidden direct-Gemini route from bypassing NIVA's backend.
+                val deviceCmd = deviceController.detectCommand(text)
 
                 if (deviceCmd != null) {
                     _streamingReply.value = null
-                    val ackText = routedResult?.preSpokenHindi
+                    val ackText: String? = null
                     _companionStatusText.value = ackText ?: "AI कर्सर कमांड चला रही हूँ…"
                     executeDeviceCommandTracked(
                         command = deviceCmd,
