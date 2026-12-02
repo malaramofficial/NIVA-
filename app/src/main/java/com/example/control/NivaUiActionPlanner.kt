@@ -1,12 +1,10 @@
 package com.example.control
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.generationConfig
+import com.example.data.remote.GeminiRestClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -32,42 +30,32 @@ data class PlannedUiStep(
 /**
  * Inspects the live screen UI tree and decides the next cursor step for multi-step goals
  * (e.g. opening Browser -> Search box -> Type query -> Submit, or Clock -> Alarm -> Save).
- * Includes a resilient local UI heuristic fallback if cloud AI planning fails temporarily.
+ * Uses direct Gemini REST API when configured, with an on-device UI heuristic engine that
+ * works completely without Firebase or external API keys.
  */
-class NivaUiActionPlanner {
-
-    private val plannerModel by lazy {
-        val schema = Schema.obj(
-            properties = mapOf(
-                "action" to Schema.enumeration(
-                    values = PlannedUiActionType.entries.map { it.name },
-                    description = "Next UI action to execute on screen"
-                ),
-                "targetIndex" to Schema.integer(
-                    description = "Index [N] of element from screen list when action is CLICK or TYPE, else -1",
-                    nullable = true
-                ),
-                "inputText" to Schema.string(
-                    description = "Text to enter when action is TYPE, else empty",
-                    nullable = true
-                ),
-                "submitSearch" to Schema.boolean(
-                    description = "True if pressing Enter/Search after typing",
-                    nullable = true
-                ),
-                "statusHindi" to Schema.string(
-                    description = "Very short 3-6 word Hindi status describing this step"
-                )
-            ),
-            optionalProperties = listOf("targetIndex", "inputText", "submitSearch")
-        )
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = schema
-            }
-        )
+class NivaUiActionPlanner(
+    private val geminiClient: GeminiRestClient = GeminiRestClient()
+) {
+    private val plannerSchema by lazy {
+        JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put(
+                        "action",
+                        JSONObject()
+                            .put("type", "STRING")
+                            .put("enum", JSONArray(PlannedUiActionType.entries.map { it.name }))
+                    )
+                    put("targetIndex", JSONObject().put("type", "INTEGER").put("nullable", true))
+                    put("inputText", JSONObject().put("type", "STRING").put("nullable", true))
+                    put("submitSearch", JSONObject().put("type", "BOOLEAN").put("nullable", true))
+                    put("statusHindi", JSONObject().put("type", "STRING"))
+                }
+            )
+            put("required", JSONArray(listOf("action", "statusHindi")))
+        }
     }
 
     suspend fun decideNextStep(
@@ -85,53 +73,55 @@ class NivaUiActionPlanner {
             )
         }
 
-        return try {
-            val prompt = buildString {
-                appendLine("You are NIVA's Android UI Cursor Agent controlling the screen step-by-step.")
-                appendLine("User goal: \"$goal\"")
-                if (previousSteps.isNotEmpty()) {
-                    appendLine("Steps already taken:")
-                    previousSteps.takeLast(6).forEach { appendLine("- $it") }
+        if (geminiClient.isConfigured) {
+            try {
+                val prompt = buildString {
+                    appendLine("You are NIVA's Android UI Cursor Agent controlling the screen step-by-step.")
+                    appendLine("User goal: \"$goal\"")
+                    if (previousSteps.isNotEmpty()) {
+                        appendLine("Steps already taken:")
+                        previousSteps.takeLast(6).forEach { appendLine("- $it") }
+                    }
+                    appendLine()
+                    appendLine(snapshot.toCompactPromptText())
+                    appendLine()
+                    appendLine("Rules:")
+                    appendLine("1. Choose CLICK with targetIndex to tap a button, tab, icon, search bar placeholder, suggestion row, hour/minute, AM/PM, OK, Save.")
+                    appendLine("2. Choose TYPE with targetIndex of an editable field (or tappable search box) + inputText when typing or searching. Set submitSearch=true when searching.")
+                    appendLine("3. In browsers (like Chrome), if a welcome/onboarding/sign-in/consent dialog appears ('Accept & continue', 'Use without an account', 'No thanks', 'Got it', 'Allow'), CLICK to dismiss it first.")
+                    appendLine("4. In browsers or apps, if you see a search box ('Search or type URL', 'url_bar', 'search_box_text', 'Search'), TYPE into it with submitSearch=true (or CLICK it first if not editable). After typing, if search results haven't loaded yet and a suggestion or Go/Search button is shown, CLICK that suggestion/button.")
+                    appendLine("5. Choose SCROLL_DOWN or SCROLL_UP if the target item isn't visible yet.")
+                    appendLine("6. Choose WAIT if an app is still loading / transitioning.")
+                    appendLine("7. Choose DONE only AFTER the goal is visibly completed on screen (e.g., search results loaded, alarm saved, target opened).")
+                    appendLine("8. Never repeat the exact same failed click twice in a row.")
                 }
-                appendLine()
-                appendLine(snapshot.toCompactPromptText())
-                appendLine()
-                appendLine("Rules:")
-                appendLine("1. Choose CLICK with targetIndex to tap a button, tab, icon, search bar placeholder, suggestion row, hour/minute, AM/PM, OK, Save.")
-                appendLine("2. Choose TYPE with targetIndex of an editable field (or tappable search box) + inputText when typing or searching. Set submitSearch=true when searching.")
-                appendLine("3. In browsers (like Chrome), if a welcome/onboarding/sign-in/consent dialog appears ('Accept & continue', 'Use without an account', 'No thanks', 'Got it', 'Allow'), CLICK to dismiss it first.")
-                appendLine("4. In browsers or apps, if you see a search box ('Search or type URL', 'url_bar', 'search_box_text', 'Search'), TYPE into it with submitSearch=true (or CLICK it first if not editable). After typing, if search results haven't loaded yet and a suggestion or Go/Search button is shown, CLICK that suggestion/button.")
-                appendLine("5. Choose SCROLL_DOWN or SCROLL_UP if the target item isn't visible yet.")
-                appendLine("6. Choose WAIT if an app is still loading / transitioning.")
-                appendLine("7. Choose DONE only AFTER the goal is visibly completed on screen (e.g., search results loaded, alarm saved, target opened).")
-                appendLine("8. Never repeat the exact same failed click twice in a row.")
-            }
 
-            val response = withTimeout(18_000L) {
-                plannerModel.generateContent(prompt)
-            }
-            val json = JSONObject(response.text ?: throw IllegalStateException("Empty planner JSON"))
-            val actionName = json.optString("action", "WAIT")
-            val action = PlannedUiActionType.entries.firstOrNull { it.name == actionName }
-                ?: PlannedUiActionType.WAIT
-            val idx = if (json.isNull("targetIndex")) null else json.optInt("targetIndex", -1).takeIf { it >= 0 }
-            val input = json.optString("inputText", "").trim()
-            val submit = json.optBoolean("submitSearch", false)
-            val status = json.optString("statusHindi", "कदम पूरा कर रही हूँ").trim()
+                val json = withTimeout(15_000L) {
+                    geminiClient.generateJson(prompt = prompt, responseSchema = plannerSchema).getOrThrow()
+                }
+                val actionName = json.optString("action", "WAIT")
+                val action = PlannedUiActionType.entries.firstOrNull { it.name == actionName }
+                    ?: PlannedUiActionType.WAIT
+                val idx = if (json.isNull("targetIndex")) null else json.optInt("targetIndex", -1).takeIf { it >= 0 }
+                val input = json.optString("inputText", "").trim()
+                val submit = json.optBoolean("submitSearch", false)
+                val status = json.optString("statusHindi", "कदम पूरा कर रही हूँ").trim()
 
-            PlannedUiStep(
-                action = action,
-                targetIndex = idx,
-                inputText = input,
-                submitSearch = submit,
-                statusHindi = status
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Cloud AI UI planner failed, using local heuristic fallback", e)
-            localHeuristicFallback(goal, snapshot, previousSteps)
+                return PlannedUiStep(
+                    action = action,
+                    targetIndex = idx,
+                    inputText = input,
+                    submitSearch = submit,
+                    statusHindi = status
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini REST UI planner failed, using local heuristic fallback", e)
+            }
         }
+
+        return localHeuristicFallback(goal, snapshot, previousSteps)
     }
 
     private fun localHeuristicFallback(
@@ -159,6 +149,39 @@ class NivaUiActionPlanner {
                 submitSearch = false,
                 statusHindi = "शुरुआती स्क्रीन आगे बढ़ा रही हूँ"
             )
+        }
+
+        val lowerGoal = goal.lowercase(Locale.ROOT)
+
+        // Clock / Alarm step heuristics
+        if (lowerGoal.contains("alarm") || lowerGoal.contains("अलार्म")) {
+            val saveOrOk = snapshot.elements.firstOrNull { el ->
+                val l = el.label.lowercase(Locale.ROOT)
+                el.clickable && (l == "ok" || l == "save" || l == "done" || l.contains("सेव"))
+            }
+            if (saveOrOk != null && previousSteps.any { it.contains("CLICK") }) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.CLICK,
+                    targetIndex = saveOrOk.index,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = "अलार्म सेव कर रही हूँ"
+                )
+            }
+            val addAlarmBtn = snapshot.elements.firstOrNull { el ->
+                val l = el.label.lowercase(Locale.ROOT)
+                val id = el.viewId.lowercase(Locale.ROOT)
+                el.clickable && (l.contains("add alarm") || id.contains("fab") || l == "add")
+            }
+            if (addAlarmBtn != null && previousSteps.none { it.contains("Add") || it.contains("fab") }) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.CLICK,
+                    targetIndex = addAlarmBtn.index,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = "नया अलार्म जोड़ रही हूँ"
+                )
+            }
         }
 
         val alreadyTyped = previousSteps.any { it.contains("TYPE ") && it.contains("-> true") }
@@ -231,12 +254,28 @@ class NivaUiActionPlanner {
             }
         }
 
+        // Direct click matching against words in the goal
+        val clickableMatch = snapshot.elements.firstOrNull { el ->
+            val l = el.label.lowercase(Locale.ROOT).trim()
+            l.length >= 2 && el.clickable && lowerGoal.contains(l) &&
+                previousSteps.none { it.contains("CLICK [${el.index}]") }
+        }
+        if (clickableMatch != null) {
+            return PlannedUiStep(
+                action = PlannedUiActionType.CLICK,
+                targetIndex = clickableMatch.index,
+                inputText = "",
+                submitSearch = false,
+                statusHindi = "\"${clickableMatch.label}\" पर क्लिक कर रही हूँ"
+            )
+        }
+
         return PlannedUiStep(
             action = PlannedUiActionType.FAILED,
             targetIndex = null,
             inputText = "",
             submitSearch = false,
-            statusHindi = "स्क्रीन विश्लेषण नहीं हो पाया"
+            statusHindi = "स्क्रीन पर उपयुक्त विकल्प नहीं मिला"
         )
     }
 

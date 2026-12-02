@@ -5,17 +5,14 @@ import com.example.data.model.AiEngineMode
 import com.example.data.model.GeneratedIdeaDraft
 import com.example.data.model.ProactiveTopic
 import com.example.data.model.ResearchReport
+import com.example.data.remote.GeminiRestClient
 import com.example.data.remote.NivaContextTurn
 import com.example.data.remote.NivaWebhookClient
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -25,75 +22,72 @@ sealed interface ChatStreamEvent {
 }
 
 class NivaAiRepository(
-    private val webhookClient: NivaWebhookClient = NivaWebhookClient()
+    private val webhookClient: NivaWebhookClient = NivaWebhookClient(),
+    private val geminiClient: GeminiRestClient = GeminiRestClient()
 ) {
-    private val chatModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            systemInstruction = content {
-                text(
-                    """
-                    You are NIVA, a warm, perceptive, bilingual (Hindi + English / Hinglish) personal AI companion with an integrated Android AI Cursor & Phone Control engine.
-                    - Match the user's language naturally: reply in natural Hindi (Devanagari) when spoken to in Hindi, Hinglish when mixed, or crisp English when spoken to in English.
-                    - Remember the user's provided memories, open tasks, and recent conversation to give grounded, helpful, actionable advice.
-                    - IMPORTANT DEVICE CONTROL ABILITY: You CAN control this Android phone via NIVA's live AI Cursor! Never claim you cannot open apps/browsers, set alarms, or control the screen. Whenever the user wants you to open an app/browser, search something on the phone, set an alarm/timer, click/tap/type/scroll, or act on the screen, include `[[CURSOR: <clear concrete action goal>]]` at the end of your reply and NIVA's cursor will immediately execute it.
-                    - Keep replies concise, encouraging, and structured for mobile reading.
-                    """.trimIndent()
-                )
-            }
-        )
-    }
+    private val chatSystemInstruction = """
+        You are NIVA, a warm, perceptive, bilingual (Hindi + English / Hinglish) personal AI companion with an integrated Android AI Cursor & Phone Control engine.
+        - Match the user's language naturally: reply in natural Hindi (Devanagari) when spoken to in Hindi, Hinglish when mixed, or crisp English when spoken to in English.
+        - Remember the user's provided memories, open tasks, and recent conversation to give grounded, helpful, actionable advice.
+        - IMPORTANT DEVICE CONTROL ABILITY: You CAN control this Android phone via NIVA's live AI Cursor! Never claim you cannot open apps/browsers, set alarms, or control the screen. Whenever the user wants you to open an app/browser, search something on the phone, set an alarm/timer, click/tap/type/scroll, or act on the screen, include `[[CURSOR: <clear concrete action goal>]]` at the end of your reply and NIVA's cursor will immediately execute it.
+        - Keep replies concise, encouraging, and structured for mobile reading.
+    """.trimIndent()
 
-    private val ideasModel by lazy {
-        val schema = Schema.obj(
-            properties = mapOf(
-                "ideas" to Schema.array(
-                    items = Schema.obj(
-                        properties = mapOf(
-                            "title" to Schema.string(description = "Catchy short video or content title"),
-                            "hook" to Schema.string(description = "First 3-second attention hook"),
-                            "script" to Schema.string(description = "Short actionable shooting/storyline outline"),
-                            "caption" to Schema.string(description = "Engaging caption with 2-3 hashtags")
+    private val ideasSchema by lazy {
+        JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().put(
+                    "ideas",
+                    JSONObject().apply {
+                        put("type", "ARRAY")
+                        put(
+                            "items",
+                            JSONObject().apply {
+                                put("type", "OBJECT")
+                                put(
+                                    "properties",
+                                    JSONObject().apply {
+                                        put("title", JSONObject().put("type", "STRING"))
+                                        put("hook", JSONObject().put("type", "STRING"))
+                                        put("script", JSONObject().put("type", "STRING"))
+                                        put("caption", JSONObject().put("type", "STRING"))
+                                    }
+                                )
+                                put("required", JSONArray(listOf("title", "hook", "script", "caption")))
+                            }
                         )
-                    ),
-                    description = "Exactly 3 creative content ideas"
+                    }
                 )
             )
-        )
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = schema
-            }
-        )
+            put("required", JSONArray(listOf("ideas")))
+        }
     }
 
-    private val researchModel by lazy {
-        val schema = Schema.obj(
-            properties = mapOf(
-                "summary" to Schema.string(description = "Clear executive overview in the user's language (Hindi or English)"),
-                "keyPoints" to Schema.array(
-                    items = Schema.string(),
-                    description = "3 to 5 clear key points"
-                ),
-                "risksAndLimitations" to Schema.array(
-                    items = Schema.string(),
-                    description = "2 to 4 risks, limitations, or common misconceptions"
-                ),
-                "alternatives" to Schema.array(
-                    items = Schema.string(),
-                    description = "2 to 4 practical alternatives or comparisons"
-                )
+    private val researchSchema by lazy {
+        JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put("summary", JSONObject().put("type", "STRING"))
+                    put(
+                        "keyPoints",
+                        JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
+                    )
+                    put(
+                        "risksAndLimitations",
+                        JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
+                    )
+                    put(
+                        "alternatives",
+                        JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
+                    )
+                }
             )
-        )
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = schema
-            }
-        )
+            put("required", JSONArray(listOf("summary", "keyPoints", "risksAndLimitations", "alternatives")))
+        }
     }
 
     fun streamChatReply(
@@ -157,7 +151,7 @@ class NivaAiRepository(
                 if (!webhookReply.isNullOrBlank()) {
                     emit(ChatStreamEvent.Completed(webhookReply, "NIVA · n8n AI"))
                 } else {
-                    streamWithGemini(
+                    val geminiReply = callDirectGeminiChat(
                         userMessage = userMessage,
                         recentConversation = recentConversation,
                         memories = memories,
@@ -165,14 +159,14 @@ class NivaAiRepository(
                         localTime = localTime,
                         cursorEnabled = cursorEnabled,
                         installedApps = installedApps,
-                        currentScreenSummary = currentScreenSummary,
-                        sourceNote = "NIVA · Gemini AI"
-                    ).collect { emit(it) }
+                        currentScreenSummary = currentScreenSummary
+                    )
+                    emit(ChatStreamEvent.Completed(geminiReply, "NIVA · Gemini Direct"))
                 }
             }
 
             AiEngineMode.GEMINI -> {
-                streamWithGemini(
+                val geminiReply = callDirectGeminiChat(
                     userMessage = userMessage,
                     recentConversation = recentConversation,
                     memories = memories,
@@ -180,24 +174,23 @@ class NivaAiRepository(
                     localTime = localTime,
                     cursorEnabled = cursorEnabled,
                     installedApps = installedApps,
-                    currentScreenSummary = currentScreenSummary,
-                    sourceNote = "NIVA · Gemini AI"
-                ).collect { emit(it) }
+                    currentScreenSummary = currentScreenSummary
+                )
+                emit(ChatStreamEvent.Completed(geminiReply, "NIVA · Gemini Direct"))
             }
         }
     }
 
-    private fun streamWithGemini(
+    private suspend fun callDirectGeminiChat(
         userMessage: String,
         recentConversation: List<NivaContextTurn>,
         memories: List<String>,
         openTasks: List<String>,
         localTime: String,
-        cursorEnabled: Boolean = false,
-        installedApps: List<String> = emptyList(),
-        currentScreenSummary: String? = null,
-        sourceNote: String
-    ): Flow<ChatStreamEvent> = flow {
+        cursorEnabled: Boolean,
+        installedApps: List<String>,
+        currentScreenSummary: String?
+    ): String {
         val prompt = buildContextPrompt(
             userMessage = userMessage,
             recentConversation = recentConversation,
@@ -208,30 +201,11 @@ class NivaAiRepository(
             installedApps = installedApps,
             currentScreenSummary = currentScreenSummary
         )
-        val accumulated = StringBuilder()
-        try {
-            withTimeout(60_000L) {
-                chatModel.generateContentStream(prompt).collect { chunk ->
-                    val piece = chunk.text.orEmpty()
-                    if (piece.isNotEmpty()) {
-                        accumulated.append(piece)
-                        emit(ChatStreamEvent.Partial(accumulated.toString()))
-                    }
-                }
-            }
-            val finalOutput = accumulated.toString().trim()
-            if (finalOutput.isBlank()) {
-                throw IllegalStateException("Gemini returned an empty response.")
-            }
-            emit(ChatStreamEvent.Completed(finalOutput, sourceNote))
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini chat stream timed out", e)
-            throw e
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Gemini chat stream failed", e)
-            throw e
+        return withTimeout(50_000L) {
+            geminiClient.generateText(
+                prompt = prompt,
+                systemInstruction = chatSystemInstruction
+            ).getOrThrow()
         }
     }
 
@@ -278,31 +252,61 @@ class NivaAiRepository(
                             ).getOrNull()
                         }
                     }.getOrNull()
-                    webhookReply ?: askGeminiProactive(
-                        topic = topic,
-                        recentConversation = recentConversation,
-                        memories = memories,
-                        openTasks = openTasks,
-                        localTime = localTime
-                    )
+                    webhookReply ?: if (geminiClient.isConfigured) {
+                        askGeminiProactive(
+                            topic = topic,
+                            recentConversation = recentConversation,
+                            memories = memories,
+                            openTasks = openTasks,
+                            localTime = localTime
+                        )
+                    } else {
+                        localProactiveFallback(topic, memories, openTasks)
+                    }
                 }
 
                 AiEngineMode.GEMINI -> {
-                    askGeminiProactive(
-                        topic = topic,
-                        recentConversation = recentConversation,
-                        memories = memories,
-                        openTasks = openTasks,
-                        localTime = localTime
-                    )
+                    if (geminiClient.isConfigured) {
+                        askGeminiProactive(
+                            topic = topic,
+                            recentConversation = recentConversation,
+                            memories = memories,
+                            openTasks = openTasks,
+                            localTime = localTime
+                        )
+                    } else {
+                        localProactiveFallback(topic, memories, openTasks)
+                    }
                 }
             }
             Result.success(parseProactiveReply(raw))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Proactive check failed", e)
-            Result.failure(e)
+            Log.w(TAG, "Proactive check failed, using gentle local starter", e)
+            Result.success(localProactiveFallback(topic, memories, openTasks))
+        }
+    }
+
+    private fun localProactiveFallback(
+        topic: ProactiveTopic,
+        memories: List<String>,
+        openTasks: List<String>
+    ): String {
+        return when (topic) {
+            ProactiveTopic.SAVED_MEMORIES -> {
+                val mem = memories.firstOrNull()?.take(80)
+                if (mem != null) "आपने पहले \"$mem\" सहेजा था — क्या इस बारे में कोई अपडेट या मदद चाहिए?"
+                else "क्या आज कोई नई बात या आइडिया है जिसे मैं आपकी यादों में सहेज लूँ?"
+            }
+            ProactiveTopic.TASK_CHECKIN -> {
+                val task = openTasks.firstOrNull()?.take(80)
+                if (task != null) "आपका एक काम \"$task\" अभी खुला है — क्या हम इस पर अभी काम शुरू करें?"
+                else "आज के लिए आपका सबसे जरूरी काम कौन सा है जिसे मैं ट्रैक करूँ?"
+            }
+            ProactiveTopic.CONVERSATION_HISTORY -> "हमारी पिछली बातचीत को आगे बढ़ाएँ? बताइए अभी आपके दिमाग में क्या चल रहा है?"
+            ProactiveTopic.FRESH_DISCUSSION -> "क्या आज हम किसी नए क्रिएटर आइडिया या दिलचस्प टॉपिक पर थोड़ी चर्चा करें?"
+            ProactiveTopic.DAILY_WELLBEING -> "सब ठीक चल रहा है न? अगर किसी काम में मेरी या कर्सर की मदद चाहिए तो बस बोलिए!"
         }
     }
 
@@ -338,10 +342,12 @@ class NivaAiRepository(
             openTasks = openTasks,
             localTime = localTime
         )
-        val response = withTimeout(45_000L) {
-            chatModel.generateContent(contextBlock)
+        return withTimeout(45_000L) {
+            geminiClient.generateText(
+                prompt = contextBlock,
+                systemInstruction = chatSystemInstruction
+            ).getOrThrow()
         }
-        return response.text?.trim().orEmpty()
     }
 
     private fun parseProactiveReply(raw: String): String? {
@@ -374,28 +380,54 @@ class NivaAiRepository(
     suspend fun generateCreatorIdeas(
         topicHint: String,
         memories: List<String>,
-        openTasks: List<String>
+        openTasks: List<String>,
+        engineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK,
+        webhookUrl: String = "",
+        sessionId: String = ""
     ): Result<List<GeneratedIdeaDraft>> {
+        val prompt = buildString {
+            appendLine("Generate 3 fresh, authentic short-form video / creator ideas tailored to the user.")
+            if (topicHint.isNotBlank()) {
+                appendLine("Focus topic or vibe: $topicHint")
+            } else {
+                appendLine("Language style: lively Hindi/Hinglish relatable everyday creator content.")
+            }
+            if (memories.isNotEmpty()) {
+                appendLine("User memories for personalization: ${memories.take(8).joinToString("; ")}")
+            }
+            if (openTasks.isNotEmpty()) {
+                appendLine("Open tasks context: ${openTasks.take(5).joinToString("; ")}")
+            }
+            appendLine("Respond strictly as JSON: {\"ideas\":[{\"title\":...,\"hook\":...,\"script\":...,\"caption\":...}]}")
+        }
+
         return try {
-            val prompt = buildString {
-                appendLine("Generate 3 fresh, authentic short-form video / creator ideas tailored to the user.")
-                if (topicHint.isNotBlank()) {
-                    appendLine("Focus topic or vibe: $topicHint")
-                } else {
-                    appendLine("Language style: lively Hindi/Hinglish relatable everyday creator content.")
+            val root = if (engineMode != AiEngineMode.N8N_WEBHOOK && geminiClient.isConfigured) {
+                withTimeout(50_000L) {
+                    geminiClient.generateJson(prompt = prompt, responseSchema = ideasSchema).getOrThrow()
                 }
-                if (memories.isNotEmpty()) {
-                    appendLine("User memories for personalization: ${memories.take(8).joinToString("; ")}")
+            } else if (webhookUrl.isNotBlank()) {
+                val rawWebhook = withTimeout(45_000L) {
+                    webhookClient.sendRequest(
+                        webhookUrl = webhookUrl,
+                        message = prompt,
+                        sessionId = sessionId,
+                        mode = "creator_ideas",
+                        recentConversation = emptyList(),
+                        memories = memories,
+                        openTasks = openTasks,
+                        localTime = ""
+                    ).getOrThrow()
                 }
-                if (openTasks.isNotEmpty()) {
-                    appendLine("Open tasks context: ${openTasks.take(5).joinToString("; ")}")
+                parseIdeasJsonOrFallback(rawWebhook, topicHint)
+            } else if (geminiClient.isConfigured) {
+                withTimeout(50_000L) {
+                    geminiClient.generateJson(prompt = prompt, responseSchema = ideasSchema).getOrThrow()
                 }
+            } else {
+                throw IllegalStateException("Ideas के लिए n8n Webhook URL या AI Studio Secrets में GEMINI_API_KEY सेट करें।")
             }
-            val response = withTimeout(60_000L) {
-                ideasModel.generateContent(prompt)
-            }
-            val jsonText = response.text ?: throw IllegalStateException("Model returned empty JSON.")
-            val root = JSONObject(jsonText)
+
             val arr = root.getJSONArray("ideas")
             val drafts = (0 until arr.length()).map { idx ->
                 val obj = arr.getJSONObject(idx)
@@ -410,7 +442,7 @@ class NivaAiRepository(
             Result.success(drafts)
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Creator ideas timed out", e)
-            Result.failure(IllegalStateException("Idea generation timed out after 60 seconds."))
+            Result.failure(IllegalStateException("Idea generation timed out."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -419,33 +451,81 @@ class NivaAiRepository(
         }
     }
 
-    suspend fun exploreResearchTopic(topic: String): Result<ResearchReport> {
+    private fun parseIdeasJsonOrFallback(raw: String, topicHint: String): JSONObject {
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        runCatching {
+            val json = JSONObject(cleaned)
+            if (json.has("ideas")) return json
+        }
+        val focus = topicHint.ifBlank { "दैनिक क्रिएटर टिप्स" }
+        return JSONObject().put(
+            "ideas",
+            JSONArray().put(
+                JSONObject()
+                    .put("title", focus.take(80))
+                    .put("hook", "क्या आप जानते हैं $focus को आसान कैसे बनाएं?")
+                    .put("script", raw.trim().take(1500))
+                    .put("caption", "$focus #NIVA #Creator")
+            )
+        )
+    }
+
+    suspend fun exploreResearchTopic(
+        topic: String,
+        engineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK,
+        webhookUrl: String = "",
+        sessionId: String = ""
+    ): Result<ResearchReport> {
         val cleanTopic = topic.trim()
         if (cleanTopic.isEmpty()) return Result.failure(IllegalArgumentException("Topic is required"))
+        val prompt = """
+            Research and explain this topic clearly and practically: "$cleanTopic"
+            Match the language of the query (if Hindi/Devanagari or Hinglish, explain in clear simple Hindi; if English, explain in clear English).
+            Provide an executive summary, 3-5 key points, 2-4 risks or limitations, and 2-4 practical alternatives.
+            Respond strictly as JSON with keys: summary, keyPoints, risksAndLimitations, alternatives.
+        """.trimIndent()
+
         return try {
-            val prompt = """
-                Research and explain this topic clearly and practically: "$cleanTopic"
-                Match the language of the query (if Hindi/Devanagari or Hinglish, explain in clear simple Hindi; if English, explain in clear English).
-                Provide an executive summary, 3-5 key points, 2-4 risks or limitations, and 2-4 practical alternatives.
-            """.trimIndent()
-            val response = withTimeout(60_000L) {
-                researchModel.generateContent(prompt)
+            val json = if (engineMode != AiEngineMode.N8N_WEBHOOK && geminiClient.isConfigured) {
+                withTimeout(50_000L) {
+                    geminiClient.generateJson(prompt = prompt, responseSchema = researchSchema).getOrThrow()
+                }
+            } else if (webhookUrl.isNotBlank()) {
+                val rawWebhook = withTimeout(45_000L) {
+                    webhookClient.sendRequest(
+                        webhookUrl = webhookUrl,
+                        message = prompt,
+                        sessionId = sessionId,
+                        mode = "research",
+                        recentConversation = emptyList(),
+                        memories = emptyList(),
+                        openTasks = emptyList(),
+                        localTime = ""
+                    ).getOrThrow()
+                }
+                parseResearchJsonOrFallback(rawWebhook, cleanTopic)
+            } else if (geminiClient.isConfigured) {
+                withTimeout(50_000L) {
+                    geminiClient.generateJson(prompt = prompt, responseSchema = researchSchema).getOrThrow()
+                }
+            } else {
+                throw IllegalStateException("Research के लिए n8n Webhook URL या AI Studio Secrets में GEMINI_API_KEY सेट करें।")
             }
-            val jsonText = response.text ?: throw IllegalStateException("Model returned empty JSON.")
-            val json = JSONObject(jsonText)
-            val keyPoints = json.getJSONArray("keyPoints").let { a ->
-                (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() }
-            }
-            val risks = json.getJSONArray("risksAndLimitations").let { a ->
-                (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() }
-            }
-            val alternatives = json.getJSONArray("alternatives").let { a ->
-                (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() }
-            }
+
+            val keyPoints = json.optJSONArray("keyPoints")?.let { a ->
+                (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }
+            }.orEmpty()
+            val risks = json.optJSONArray("risksAndLimitations")?.let { a ->
+                (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }
+            }.orEmpty()
+            val alternatives = json.optJSONArray("alternatives")?.let { a ->
+                (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }
+            }.orEmpty()
+
             Result.success(
                 ResearchReport(
                     topic = cleanTopic,
-                    summary = json.getString("summary").trim(),
+                    summary = json.optString("summary", rawSummaryFallback(json)).trim(),
                     keyPoints = keyPoints,
                     risksAndLimitations = risks,
                     alternatives = alternatives
@@ -453,7 +533,7 @@ class NivaAiRepository(
             )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Research timed out", e)
-            Result.failure(IllegalStateException("Research timed out after 60 seconds."))
+            Result.failure(IllegalStateException("Research timed out."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -461,6 +541,24 @@ class NivaAiRepository(
             Result.failure(e)
         }
     }
+
+    private fun parseResearchJsonOrFallback(raw: String, topic: String): JSONObject {
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        runCatching {
+            val json = JSONObject(cleaned)
+            if (json.has("summary")) return json
+        }
+        val lines = raw.lines().map { it.trim().trimStart('-', '*', '•', ' ') }.filter { it.isNotEmpty() }
+        return JSONObject().apply {
+            put("summary", lines.firstOrNull() ?: "$topic पर जानकारी:")
+            put("keyPoints", JSONArray(lines.drop(1).take(5).ifEmpty { listOf(raw.trim().take(500)) }))
+            put("risksAndLimitations", JSONArray(listOf("अधिक सटीक परिणाम के लिए मुख्य स्रोत की जाँच करें।")))
+            put("alternatives", JSONArray(listOf("संबद्ध विषय पर NIVA चैट में गहराई से पूछें।")))
+        }
+    }
+
+    private fun rawSummaryFallback(json: JSONObject): String =
+        json.optString("output").ifBlank { json.toString() }
 
     private fun buildContextPrompt(
         userMessage: String,

@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -66,7 +65,6 @@ private val IdlePresetMinutes = listOf(1, 2, 4, 15, 30, 60)
 @Composable
 fun SettingsScreen(
     settings: CompanionSettings,
-    userEmail: String?,
     isAccessibilityEnabled: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
@@ -79,7 +77,6 @@ fun SettingsScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onTestLiveCursor: () -> Unit,
     onClearData: () -> Unit,
-    onSignOut: () -> Unit,
     onToast: (String) -> Unit
 ) {
     var idleMinutesText by rememberSaveable(settings.idleMinutes) {
@@ -436,65 +433,38 @@ fun SettingsScreen(
             }
         }
 
-        // Account & Data Management
+        // Local Storage & Data Management
         item {
             NivaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (userEmail.isNullOrBlank()) "Storage & Dev Mode" else "Account & Cloud Sync",
+                        text = "लोकल स्टोरेज और डेटा",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (!userEmail.isNullOrBlank()) {
-                            "Signed in as $userEmail"
-                        } else {
-                            "Development Mode · Google Sign-In अभी बाईपास है (डेटा लोकल सेव हो रहा है)"
-                        },
+                        text = "आपकी सभी यादें, टास्क, क्रिएटर आइडिया और चैट इतिहास सुरक्षित रूप से आपके फ़ोन में सेव हैं (100% Firebase-मुक्त)।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    OutlinedButton(
+                        onClick = { showClearDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("clear_data_button")
                     ) {
-                        OutlinedButton(
-                            onClick = { showClearDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("clear_data_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteForever,
-                                contentDescription = null
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Clear data")
-                        }
-
-                        if (!userEmail.isNullOrBlank()) {
-                            OutlinedButton(
-                                onClick = onSignOut,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("sign_out_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = null
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sign out")
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteForever,
+                            contentDescription = null
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear data")
                     }
                 }
             }

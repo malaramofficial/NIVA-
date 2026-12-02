@@ -7,7 +7,6 @@ import com.example.data.model.GeneratedIdeaDraft
 import com.example.data.model.NivaMemory
 import com.example.data.model.NivaMessage
 import com.example.data.model.NivaTask
-import com.google.firebase.Timestamp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +20,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Date
 import java.util.UUID
 
 class LocalDevNivaStore(context: Context) {
@@ -61,7 +59,7 @@ class LocalDevNivaStore(context: Context) {
                         _messages.value = parseMessages(root.optJSONArray("messages"))
                         _creatorIdeas.value = parseCreatorIdeas(root.optJSONArray("creator_ideas"))
                     }.onFailure { err ->
-                        Log.w(TAG, "Failed to read local dev store", err)
+                        Log.w(TAG, "Failed to read local store", err)
                     }
                 }
                 loaded = true
@@ -79,7 +77,8 @@ class LocalDevNivaStore(context: Context) {
                             put("userId", m.userId)
                             put("text", m.text)
                             put("category", m.category)
-                            put("createdAtMs", m.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                            put("createdAtMs", m.createdAtMs)
+                            put("updatedAtMs", m.updatedAtMs)
                         })
                     }
                 })
@@ -91,7 +90,8 @@ class LocalDevNivaStore(context: Context) {
                             put("text", t.text)
                             put("completed", t.completed)
                             put("reminder", t.reminder)
-                            put("createdAtMs", t.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                            put("createdAtMs", t.createdAtMs)
+                            put("updatedAtMs", t.updatedAtMs)
                         })
                     }
                 })
@@ -103,7 +103,8 @@ class LocalDevNivaStore(context: Context) {
                             put("sender", msg.sender)
                             put("text", msg.text)
                             put("note", msg.note)
-                            put("createdAtMs", msg.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                            put("createdAtMs", msg.createdAtMs)
+                            put("updatedAtMs", msg.updatedAtMs)
                         })
                     }
                 })
@@ -116,28 +117,29 @@ class LocalDevNivaStore(context: Context) {
                             put("hook", idea.hook)
                             put("script", idea.script)
                             put("caption", idea.caption)
-                            put("createdAtMs", idea.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                            put("createdAtMs", idea.createdAtMs)
+                            put("updatedAtMs", idea.updatedAtMs)
                         })
                     }
                 })
             }
             storeFile.writeText(root.toString())
         }.onFailure { err ->
-            Log.w(TAG, "Failed to persist local dev store", err)
+            Log.w(TAG, "Failed to persist local store", err)
         }
     }
 
     suspend fun addMemory(text: String, category: String) {
         ensureLoaded()
         mutex.withLock {
-            val now = Timestamp(Date())
+            val now = System.currentTimeMillis()
             val item = NivaMemory(
                 id = UUID.randomUUID().toString(),
-                userId = DEV_USER_ID,
+                userId = LOCAL_USER_ID,
                 text = text,
                 category = category,
-                createdAt = now,
-                updatedAt = now
+                createdAtMs = now,
+                updatedAtMs = now
             )
             _memories.value = listOf(item) + _memories.value
             persistLocked()
@@ -155,15 +157,15 @@ class LocalDevNivaStore(context: Context) {
     suspend fun addTask(text: String, reminder: String) {
         ensureLoaded()
         mutex.withLock {
-            val now = Timestamp(Date())
+            val now = System.currentTimeMillis()
             val item = NivaTask(
                 id = UUID.randomUUID().toString(),
-                userId = DEV_USER_ID,
+                userId = LOCAL_USER_ID,
                 text = text,
                 completed = false,
                 reminder = reminder,
-                createdAt = now,
-                updatedAt = now
+                createdAtMs = now,
+                updatedAtMs = now
             )
             _tasks.value = listOf(item) + _tasks.value
             persistLocked()
@@ -173,9 +175,9 @@ class LocalDevNivaStore(context: Context) {
     suspend fun toggleTask(taskId: String, completed: Boolean) {
         ensureLoaded()
         mutex.withLock {
-            val now = Timestamp(Date())
+            val now = System.currentTimeMillis()
             _tasks.value = _tasks.value.map { task ->
-                if (task.id == taskId) task.copy(completed = completed, updatedAt = now) else task
+                if (task.id == taskId) task.copy(completed = completed, updatedAtMs = now) else task
             }
             persistLocked()
         }
@@ -192,15 +194,15 @@ class LocalDevNivaStore(context: Context) {
     suspend fun addMessage(sender: String, text: String, note: String) {
         ensureLoaded()
         mutex.withLock {
-            val now = Timestamp(Date())
+            val now = System.currentTimeMillis()
             val item = NivaMessage(
                 id = UUID.randomUUID().toString(),
-                userId = DEV_USER_ID,
+                userId = LOCAL_USER_ID,
                 sender = sender,
                 text = text,
                 note = note,
-                createdAt = now,
-                updatedAt = now
+                createdAtMs = now,
+                updatedAtMs = now
             )
             _messages.value = _messages.value + item
             persistLocked()
@@ -210,7 +212,7 @@ class LocalDevNivaStore(context: Context) {
     suspend fun saveCreatorIdeas(ideas: List<GeneratedIdeaDraft>) {
         ensureLoaded()
         mutex.withLock {
-            val now = Timestamp(Date())
+            val now = System.currentTimeMillis()
             val newItems = ideas.mapNotNull { idea ->
                 val title = idea.title.trim().take(200)
                 val hook = idea.hook.trim().take(400)
@@ -219,13 +221,13 @@ class LocalDevNivaStore(context: Context) {
                 if (title.isNotEmpty() && hook.isNotEmpty() && script.isNotEmpty() && caption.isNotEmpty()) {
                     CreatorIdea(
                         id = UUID.randomUUID().toString(),
-                        userId = DEV_USER_ID,
+                        userId = LOCAL_USER_ID,
                         title = title,
                         hook = hook,
                         script = script,
                         caption = caption,
-                        createdAt = now,
-                        updatedAt = now
+                        createdAtMs = now,
+                        updatedAtMs = now
                     )
                 } else null
             }
@@ -257,14 +259,14 @@ class LocalDevNivaStore(context: Context) {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val ts = Timestamp(Date(o.optLong("createdAtMs", System.currentTimeMillis())))
+            val created = o.optLong("createdAtMs", System.currentTimeMillis())
             NivaMemory(
                 id = o.optString("id"),
-                userId = o.optString("userId", DEV_USER_ID),
+                userId = o.optString("userId", LOCAL_USER_ID),
                 text = o.optString("text"),
                 category = o.optString("category", "Personal note"),
-                createdAt = ts,
-                updatedAt = ts
+                createdAtMs = created,
+                updatedAtMs = o.optLong("updatedAtMs", created)
             )
         }
     }
@@ -273,15 +275,15 @@ class LocalDevNivaStore(context: Context) {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val ts = Timestamp(Date(o.optLong("createdAtMs", System.currentTimeMillis())))
+            val created = o.optLong("createdAtMs", System.currentTimeMillis())
             NivaTask(
                 id = o.optString("id"),
-                userId = o.optString("userId", DEV_USER_ID),
+                userId = o.optString("userId", LOCAL_USER_ID),
                 text = o.optString("text"),
                 completed = o.optBoolean("completed", false),
                 reminder = o.optString("reminder"),
-                createdAt = ts,
-                updatedAt = ts
+                createdAtMs = created,
+                updatedAtMs = o.optLong("updatedAtMs", created)
             )
         }
     }
@@ -290,15 +292,15 @@ class LocalDevNivaStore(context: Context) {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val ts = Timestamp(Date(o.optLong("createdAtMs", System.currentTimeMillis())))
+            val created = o.optLong("createdAtMs", System.currentTimeMillis())
             NivaMessage(
                 id = o.optString("id"),
-                userId = o.optString("userId", DEV_USER_ID),
+                userId = o.optString("userId", LOCAL_USER_ID),
                 sender = o.optString("sender", "ai"),
                 text = o.optString("text"),
                 note = o.optString("note"),
-                createdAt = ts,
-                updatedAt = ts
+                createdAtMs = created,
+                updatedAtMs = o.optLong("updatedAtMs", created)
             )
         }
     }
@@ -307,22 +309,22 @@ class LocalDevNivaStore(context: Context) {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val ts = Timestamp(Date(o.optLong("createdAtMs", System.currentTimeMillis())))
+            val created = o.optLong("createdAtMs", System.currentTimeMillis())
             CreatorIdea(
                 id = o.optString("id"),
-                userId = o.optString("userId", DEV_USER_ID),
+                userId = o.optString("userId", LOCAL_USER_ID),
                 title = o.optString("title"),
                 hook = o.optString("hook"),
                 script = o.optString("script"),
                 caption = o.optString("caption"),
-                createdAt = ts,
-                updatedAt = ts
+                createdAtMs = created,
+                updatedAtMs = o.optLong("updatedAtMs", created)
             )
         }
     }
 
     companion object {
-        const val DEV_USER_ID = "local_dev_user"
+        const val LOCAL_USER_ID = "local_dev_user"
         private const val TAG = "LocalDevNivaStore"
     }
 }

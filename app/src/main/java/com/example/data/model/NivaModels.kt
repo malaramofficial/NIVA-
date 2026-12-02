@@ -1,63 +1,43 @@
 package com.example.data.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
-
-/**
- * Temporary development toggle to bypass Google Sign-In until the app is ready for release.
- * Set to false later to restore the Google Sign-In gate and cloud Firestore sync.
- */
-const val DEV_BYPASS_GOOGLE_SIGN_IN: Boolean = true
-
-@Keep
-@IgnoreExtraProperties
 data class NivaMemory(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val text: String = "",
     val category: String = "Personal note",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
 data class NivaTask(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val text: String = "",
     val completed: Boolean = false,
     val reminder: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
 data class NivaMessage(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val sender: String = "ai",
     val text: String = "",
     val note: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
 data class CreatorIdea(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val userId: String = "",
     val title: String = "",
     val hook: String = "",
     val script: String = "",
     val caption: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
 data class GeneratedIdeaDraft(
@@ -77,8 +57,8 @@ data class ResearchReport(
 
 enum class AiEngineMode(val label: String, val description: String) {
     N8N_WEBHOOK("NIVA n8n Webhook (Default)", "Connects directly to your n8n workflow webhook"),
-    HYBRID("n8n + Gemini Fallback", "Tries your n8n webhook first, falls back to Gemini AI"),
-    GEMINI("Gemini AI (Built-in)", "Fast streaming responses via Firebase AI Logic")
+    HYBRID("n8n + Gemini Direct Fallback", "Tries your n8n webhook first, falls back to direct Gemini API"),
+    GEMINI("Gemini Direct API", "Fast responses via Gemini REST API (set GEMINI_API_KEY in Secrets)")
 }
 
 enum class CompanionPresence {

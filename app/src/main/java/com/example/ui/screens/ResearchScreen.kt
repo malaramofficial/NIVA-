@@ -141,7 +141,7 @@ fun ResearchScreen(
                     }
                 }
                 Text(
-                    text = "Powered by NIVA Gemini AI · Structured deep-dive",
+                    text = "Powered by NIVA AI · Structured deep-dive",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.secondary
                 )

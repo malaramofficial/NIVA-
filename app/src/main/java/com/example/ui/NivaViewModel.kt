@@ -24,7 +24,6 @@ import com.example.control.NivaAiCursorRouter
 import com.example.control.NivaDeviceController
 import com.example.notifications.NivaNotificationHelper
 import com.example.voice.NivaVoiceManager
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -51,8 +50,7 @@ class NivaViewModel(
     private val prefs: CompanionPreferences,
     private val voiceManager: NivaVoiceManager,
     private val notificationHelper: NivaNotificationHelper,
-    private val deviceController: NivaDeviceController,
-    private val currentUserId: String
+    private val deviceController: NivaDeviceController
 ) : ViewModel() {
 
     val settings: StateFlow<CompanionSettings> = prefs.settingsFlow
@@ -62,36 +60,36 @@ class NivaViewModel(
             initialValue = CompanionSettings()
         )
 
-    val memoriesState: StateFlow<UiState<List<NivaMemory>>> = dataRepo.observeMemories(currentUserId)
+    val memoriesState: StateFlow<UiState<List<NivaMemory>>> = dataRepo.observeMemories()
         .map<List<NivaMemory>, UiState<List<NivaMemory>>> { UiState.Success(it) }
-        .catch { error -> emit(unwrapFirestoreError("observeMemories", error)) }
+        .catch { error -> emit(unwrapDataError("observeMemories", error)) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
 
-    val tasksState: StateFlow<UiState<List<NivaTask>>> = dataRepo.observeTasks(currentUserId)
+    val tasksState: StateFlow<UiState<List<NivaTask>>> = dataRepo.observeTasks()
         .map<List<NivaTask>, UiState<List<NivaTask>>> { UiState.Success(it) }
-        .catch { error -> emit(unwrapFirestoreError("observeTasks", error)) }
+        .catch { error -> emit(unwrapDataError("observeTasks", error)) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
 
-    val messagesState: StateFlow<UiState<List<NivaMessage>>> = dataRepo.observeMessages(currentUserId)
+    val messagesState: StateFlow<UiState<List<NivaMessage>>> = dataRepo.observeMessages()
         .map<List<NivaMessage>, UiState<List<NivaMessage>>> { UiState.Success(it) }
-        .catch { error -> emit(unwrapFirestoreError("observeMessages", error)) }
+        .catch { error -> emit(unwrapDataError("observeMessages", error)) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = UiState.Loading
         )
 
-    val creatorIdeasState: StateFlow<UiState<List<CreatorIdea>>> = dataRepo.observeCreatorIdeas(currentUserId)
+    val creatorIdeasState: StateFlow<UiState<List<CreatorIdea>>> = dataRepo.observeCreatorIdeas()
         .map<List<CreatorIdea>, UiState<List<CreatorIdea>>> { UiState.Success(it) }
-        .catch { error -> emit(unwrapFirestoreError("observeCreatorIdeas", error)) }
+        .catch { error -> emit(unwrapDataError("observeCreatorIdeas", error)) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -557,10 +555,15 @@ class NivaViewModel(
         viewModelScope.launch {
             _isGeneratingIdeas.value = true
             try {
+                val currentSettings = settings.value
+                val sid = currentSettings.sessionId.ifBlank { prefs.ensureSessionId() }
                 val res = aiRepo.generateCreatorIdeas(
                     topicHint = topicHint,
                     memories = currentMemoriesList().map { it.text },
-                    openTasks = currentOpenTasksList().map { it.text }
+                    openTasks = currentOpenTasksList().map { it.text },
+                    engineMode = currentSettings.aiEngineMode,
+                    webhookUrl = currentSettings.webhookUrl,
+                    sessionId = sid
                 )
                 val drafts = res.getOrElse { err ->
                     _toastEvents.tryEmit(err.localizedMessage ?: "Ideas generation failed")
@@ -570,7 +573,7 @@ class NivaViewModel(
                 if (saveRes.isSuccess) {
                     _toastEvents.tryEmit("नए Creator Ideas तैयार हो गए!")
                 } else {
-                    _toastEvents.tryEmit("Ideas generated, but failed to save to cloud.")
+                    _toastEvents.tryEmit("Ideas generated, but failed to save locally.")
                 }
             } finally {
                 _isGeneratingIdeas.value = false
@@ -589,7 +592,14 @@ class NivaViewModel(
         if (clean.isEmpty()) return
         viewModelScope.launch {
             _researchState.value = UiState.Loading
-            val result = aiRepo.exploreResearchTopic(clean)
+            val currentSettings = settings.value
+            val sid = currentSettings.sessionId.ifBlank { prefs.ensureSessionId() }
+            val result = aiRepo.exploreResearchTopic(
+                topic = clean,
+                engineMode = currentSettings.aiEngineMode,
+                webhookUrl = currentSettings.webhookUrl,
+                sessionId = sid
+            )
             result.fold(
                 onSuccess = { report ->
                     _researchState.value = UiState.Success(report)
@@ -802,14 +812,10 @@ class NivaViewModel(
         ).format(Date())
     }
 
-    private fun unwrapFirestoreError(op: String, error: Throwable): UiState.Error {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val rootError = firestoreError ?: error
-        Log.w(TAG, "Error in $op", rootError)
-        return UiState.Error(rootError.localizedMessage ?: "Failed to load data")
+    private fun unwrapDataError(op: String, error: Throwable): UiState.Error {
+        if (error is CancellationException) throw error
+        Log.w(TAG, "Error in $op", error)
+        return UiState.Error(error.localizedMessage ?: "Failed to load data")
     }
 
     override fun onCleared() {
