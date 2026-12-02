@@ -523,7 +523,10 @@ class NivaDeviceController(
             }
         }
 
-        return DeviceExecutionResult(true, "कर्सर ने कदम पूरे किए: $lastStatus")
+        return DeviceExecutionResult(
+            handled = true,
+            replyText = "कार्य अभी पूरा होने की पुष्टि नहीं हुई। आखिरी स्थिति: $lastStatus। स्क्रीन पर विकल्प नहीं मिला या कदमों की सीमा पूरी हो गई।"
+        )
     }
 
     private fun launchInstalledApp(rawQuery: String): Boolean {
