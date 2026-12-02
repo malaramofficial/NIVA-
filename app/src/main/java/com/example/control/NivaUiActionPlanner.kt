@@ -94,6 +94,9 @@ class NivaUiActionPlanner(
                     appendLine("6. Choose WAIT if an app is still loading / transitioning.")
                     appendLine("7. Choose DONE only AFTER the goal is visibly completed on screen (e.g., search results loaded, alarm saved, target opened).")
                     appendLine("8. Never repeat the exact same failed click twice in a row.")
+                    appendLine("9. For mobile/network data ON or OFF goals, navigate Settings -> Network & Internet / Connections -> SIMs or Mobile network -> Mobile data. Inspect the live screen after every click.")
+                    appendLine("10. If the Mobile data switch is visible, compare its checked/on state with the requested state. Choose DONE only if it already matches; otherwise CLICK the switch and then re-read the screen to verify the new state.")
+                    appendLine("11. On Android Settings, labels may be 'Network & internet', 'Connections', 'SIM cards & mobile networks', 'SIM manager', 'Mobile network', 'Internet', or localized equivalents. Choose the closest relevant visible row.")
                 }
 
                 val json = withTimeout(15_000L) {
@@ -152,6 +155,90 @@ class NivaUiActionPlanner(
         }
 
         val lowerGoal = goal.lowercase(Locale.ROOT)
+
+        // Mobile-data settings flow. Prefer visible UI-tree evidence over guessing coordinates.
+        val wantsMobileData = listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+            .any { lowerGoal.contains(it) }
+        if (wantsMobileData) {
+            val wantsOff = listOf("off", " बंद", "बंद करो", "बंद कर", "बंद कर दो", "disable", "turn off", "बंद करना")
+                .any { lowerGoal.contains(it) }
+            val wantsOn = listOf(" on", "चालू", "चालू करो", "चालू कर", "enable", "turn on")
+                .any { lowerGoal.contains(it) }
+            val dataToggle = snapshot.elements.firstOrNull { el ->
+                val label = el.label.lowercase(Locale.ROOT)
+                val id = el.viewId.lowercase(Locale.ROOT)
+                (label.contains("mobile data") || label.contains("cellular data") ||
+                    label.contains("मोबाइल डेटा") || id.contains("mobile_data") || id.contains("mobiledata")) &&
+                    (el.clickable || el.checked || el.className.contains("Switch", ignoreCase = true))
+            }
+            if (dataToggle != null) {
+                val desired = when {
+                    wantsOff -> false
+                    wantsOn -> true
+                    else -> dataToggle.checked
+                }
+                if (dataToggle.checked == desired) {
+                    return PlannedUiStep(
+                        action = PlannedUiActionType.DONE,
+                        targetIndex = null,
+                        inputText = "",
+                        submitSearch = false,
+                        statusHindi = if (desired) "मोबाइल डेटा चालू होने की पुष्टि हो गई" else "मोबाइल डेटा बंद होने की पुष्टि हो गई"
+                    )
+                }
+                return PlannedUiStep(
+                    action = PlannedUiActionType.CLICK,
+                    targetIndex = dataToggle.index,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = if (desired) "मोबाइल डेटा चालू कर रही हूँ" else "मोबाइल डेटा बंद कर रही हूँ"
+                )
+            }
+
+            val navigationHints = listOf(
+                "sim cards & mobile networks", "sim cards and mobile networks", "sim card",
+                "sim manager", "mobile network", "mobile networks", "network & internet",
+                "network and internet", "connections", "internet", "सिम कार्ड", "सिम प्रबंधक",
+                "मोबाइल नेटवर्क", "नेटवर्क और इंटरनेट", "कनेक्शन", "इंटरनेट"
+            )
+            val navigationTarget = snapshot.elements.firstOrNull { el ->
+                val label = el.label.lowercase(Locale.ROOT)
+                el.clickable && navigationHints.any { hint -> label.contains(hint) }
+            }
+            if (navigationTarget != null) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.CLICK,
+                    targetIndex = navigationTarget.index,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = "${navigationTarget.label} खोलकर मोबाइल डेटा सेटिंग ढूंढ रही हूँ"
+                )
+            }
+
+            val searchField = snapshot.elements.firstOrNull { el ->
+                val label = el.label.lowercase(Locale.ROOT)
+                el.editable || label.contains("search settings") || label.contains("सेटिंग खोजें")
+            }
+            if (searchField != null && previousSteps.none { it.contains("settings search") }) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.TYPE,
+                    targetIndex = searchField.index,
+                    inputText = "Mobile data",
+                    submitSearch = true,
+                    statusHindi = "सेटिंग्स में Mobile data खोज रही हूँ"
+                )
+            }
+
+            if (previousSteps.none { it.contains("SCROLL_DOWN") }) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.SCROLL_DOWN,
+                    targetIndex = null,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = "नेटवर्क सेटिंग विकल्प खोजने के लिए स्क्रीन नीचे देख रही हूँ"
+                )
+            }
+        }
 
         // Clock / Alarm step heuristics
         if (lowerGoal.contains("alarm") || lowerGoal.contains("अलार्म")) {
