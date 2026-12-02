@@ -209,16 +209,37 @@ class NivaUiActionPlanner(
                 )
             }
 
+            // ColorOS/OxygenOS/stock Android use different labels for the same settings page.
+            // Match semantic fragments, not only one exact Settings label.
             val navigationHints = listOf(
-                "sim cards & mobile networks", "sim cards and mobile networks", "sim card",
-                "sim manager", "mobile network", "mobile networks", "network & internet",
-                "network and internet", "connections", "internet", "सिम कार्ड", "सिम प्रबंधक",
-                "मोबाइल नेटवर्क", "नेटवर्क और इंटरनेट", "कनेक्शन", "इंटरनेट"
+                "sim cards & mobile networks", "sim cards and mobile networks",
+                "sim card & mobile data", "sim cards & mobile data", "sim & mobile data",
+                "sim and mobile data", "sim card", "sim manager", "sim management",
+                "mobile network", "mobile networks", "mobile data", "cellular",
+                "network & internet", "network and internet", "network settings",
+                "connections", "data usage", "internet",
+                "सिम कार्ड", "सिम प्रबंधक", "सिम प्रबंधन", "मोबाइल नेटवर्क",
+                "मोबाइल डेटा", "नेटवर्क और इंटरनेट", "नेटवर्क सेटिंग",
+                "कनेक्शन", "डेटा उपयोग", "इंटरनेट"
             )
-            val navigationTarget = snapshot.elements.firstOrNull { el ->
-                val label = el.label.lowercase(Locale.ROOT)
-                el.clickable && navigationHints.any { hint -> label.contains(hint) }
-            }
+            val navigationTarget = snapshot.elements
+                .asSequence()
+                .filter { it.clickable }
+                .map { el ->
+                    val label = el.label.lowercase(Locale.ROOT)
+                    val id = el.viewId.lowercase(Locale.ROOT)
+                    val score = navigationHints.mapIndexedNotNull { index, hint ->
+                        when {
+                            label.contains(hint) -> 100 - index
+                            id.contains(hint.replace(" ", "_")) -> 75 - index
+                            else -> null
+                        }
+                    }.maxOrNull() ?: 0
+                    el to score
+                }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first
             if (navigationTarget != null) {
                 return PlannedUiStep(
                     action = PlannedUiActionType.CLICK,
@@ -231,9 +252,15 @@ class NivaUiActionPlanner(
 
             val searchField = snapshot.elements.firstOrNull { el ->
                 val label = el.label.lowercase(Locale.ROOT)
-                el.editable || label.contains("search settings") || label.contains("सेटिंग खोजें")
+                val id = el.viewId.lowercase(Locale.ROOT)
+                el.editable || label.contains("search settings") ||
+                    label.contains("search") || label.contains("खोज") ||
+                    label.contains("सेटिंग खोजें") || id.contains("search")
             }
-            if (searchField != null && previousSteps.none { it.contains("settings search") }) {
+            val searchAlreadyTyped = previousSteps.any {
+                it.contains("TYPE") && it.contains("Mobile data")
+            }
+            if (searchField != null && !searchAlreadyTyped) {
                 return PlannedUiStep(
                     action = PlannedUiActionType.TYPE,
                     targetIndex = searchField.index,
@@ -243,13 +270,38 @@ class NivaUiActionPlanner(
                 )
             }
 
-            if (previousSteps.none { it.contains("SCROLL_DOWN") }) {
+            // Give Settings search results a chance to appear before trying another route.
+            val searchWaits = previousSteps.count { it.contains("WAIT (settings search results)") }
+            if (searchAlreadyTyped && searchWaits < 2) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.WAIT,
+                    targetIndex = null,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = "मोबाइल डेटा के खोज परिणाम लोड होने का इंतज़ार"
+                )
+            }
+
+            // Settings pages can be long; allow several fresh scroll-and-inspect passes.
+            val scrollCount = previousSteps.count { it.contains("SCROLL_DOWN") }
+            if (scrollCount < 3) {
                 return PlannedUiStep(
                     action = PlannedUiActionType.SCROLL_DOWN,
                     targetIndex = null,
                     inputText = "",
                     submitSearch = false,
-                    statusHindi = "नेटवर्क सेटिंग विकल्प खोजने के लिए स्क्रीन नीचे देख रही हूँ"
+                    statusHindi = "नेटवर्क और SIM विकल्प खोजने के लिए स्क्रीन नीचे देख रही हूँ"
+                )
+            }
+
+            // Do not stop immediately: a fresh screen read after a scroll may expose new rows.
+            if (previousSteps.count { it.contains("WAIT (settings refresh)") } < 2) {
+                return PlannedUiStep(
+                    action = PlannedUiActionType.WAIT,
+                    targetIndex = null,
+                    inputText = "",
+                    submitSearch = false,
+                    statusHindi = "सेटिंग स्क्रीन दोबारा पढ़ रही हूँ"
                 )
             }
         }
