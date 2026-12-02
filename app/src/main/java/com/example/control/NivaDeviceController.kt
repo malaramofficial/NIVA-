@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.util.Log
+import com.example.data.model.AiEngineMode
 import com.example.data.remote.NivaContextTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -41,6 +42,13 @@ sealed interface DeviceCommand {
         val titleHindi: String
     ) : DeviceCommand
 
+    data class OpenSettingsAndAct(
+        val settingsAction: String,
+        val fallbackActions: List<String>,
+        val titleHindi: String,
+        val goal: String
+    ) : DeviceCommand
+
     data class ClickOnScreen(val targetLabel: String) : DeviceCommand
     data class TypeTextOnScreen(val text: String) : DeviceCommand
     data class ScrollScreen(val down: Boolean) : DeviceCommand
@@ -71,6 +79,21 @@ class NivaDeviceController(
     @Volatile
     private var stopRequested = false
 
+    @Volatile
+    private var activeAiEngineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK
+
+    @Volatile
+    private var activeWebhookUrl: String = ""
+
+    @Volatile
+    private var activeSessionId: String = ""
+
+    fun updateAiConfig(mode: AiEngineMode, webhookUrl: String, sessionId: String) {
+        activeAiEngineMode = mode
+        activeWebhookUrl = webhookUrl.trim()
+        activeSessionId = sessionId.trim()
+    }
+
     fun requestStopAutomation() {
         stopRequested = true
         NivaAccessibilityService.activeService?.hideOverlayNow()
@@ -93,13 +116,17 @@ class NivaDeviceController(
         recentConversation: List<NivaContextTurn>
     ): AiCursorRoutingResult {
         val service = NivaAccessibilityService.activeService
-        val screen = service?.readScreenSnapshot()
+        val externalScreen = service?.readScreenSnapshot(allowOwnPackage = false)
+            ?.takeIf { it.elements.isNotEmpty() }
         return aiRouter.routeNaturalIntent(
             userMessage = userMessage,
             recentConversation = recentConversation,
             installedAppNames = getInstalledAppLabels(),
-            currentScreen = screen,
-            cursorEnabled = service != null
+            currentScreen = externalScreen,
+            cursorEnabled = service != null,
+            aiEngineMode = activeAiEngineMode,
+            webhookUrl = activeWebhookUrl,
+            sessionId = activeSessionId
         )
     }
 
@@ -132,7 +159,9 @@ class NivaDeviceController(
     }
 
     fun currentScreenSummaryForAi(): String? {
-        val snapshot = NivaAccessibilityService.activeService?.readScreenSnapshot() ?: return null
+        val snapshot = NivaAccessibilityService.activeService
+            ?.readScreenSnapshot(allowOwnPackage = false)
+            ?: return null
         if (snapshot.elements.isEmpty()) return null
         return snapshot.toCompactPromptText()
     }
@@ -146,12 +175,13 @@ class NivaDeviceController(
                 is DeviceCommand.SetTimer -> executeSetTimer(command)
                 is DeviceCommand.OpenAppAndAct -> executeOpenAppAndAct(command)
                 is DeviceCommand.OpenSettingsScreen -> executeOpenSettings(command)
+                is DeviceCommand.OpenSettingsAndAct -> executeOpenSettingsAndAct(command)
                 is DeviceCommand.ClickOnScreen -> executeClickOnScreen(command)
                 is DeviceCommand.TypeTextOnScreen -> executeTypeOnScreen(command)
                 is DeviceCommand.ScrollScreen -> executeScroll(command)
                 is DeviceCommand.GlobalNav -> executeGlobalNav(command)
                 is DeviceCommand.DialNumber -> executeDialNumber(command)
-                is DeviceCommand.AutonomousUiGoal -> executeAutonomousGoal(command.goal, maxSteps = 8)
+                is DeviceCommand.AutonomousUiGoal -> executeAutonomousGoal(command.goal, maxSteps = DEFAULT_MAX_STEPS)
             }
         } catch (e: CancellationException) {
             throw e
@@ -176,7 +206,6 @@ class NivaDeviceController(
             _automationStatus.value = "घड़ी खोलकर $formattedTime का अलार्म लगा रही हूँ…"
             service.showOverlayStatus("घड़ी खोल रही हूँ ($formattedTime)…")
 
-            // Step 1: Launch Clock UI visibly so user sees NIVA's cursor operate Clock
             val clockLaunched = launchInstalledApp("clock") || launchAction(AlarmClock.ACTION_SHOW_ALARMS)
             if (clockLaunched) {
                 service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 2_800L)
@@ -187,7 +216,6 @@ class NivaDeviceController(
                 )
             }
 
-            // Step 2: Guarantee alarm is actually registered via Android AlarmClock contract
             val setIntent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                 putExtra(AlarmClock.EXTRA_HOUR, cmd.hour24)
                 putExtra(AlarmClock.EXTRA_MINUTES, cmd.minute)
@@ -278,8 +306,6 @@ class NivaDeviceController(
         val followUp = cmd.followUpGoal?.takeIf { it.isNotBlank() }
         val service = NivaAccessibilityService.activeService
 
-        // If this command requires live cursor interaction inside another app, ensure Accessibility is enabled first
-        // so the user actually sees the setup prompt inside NIVA instead of losing focus to another app.
         if (followUp != null && service == null) {
             return DeviceExecutionResult(
                 handled = true,
@@ -289,6 +315,7 @@ class NivaDeviceController(
         }
 
         _automationStatus.value = "${cmd.appQuery} खोल रही हूँ…"
+        service?.showOverlayStatus("${cmd.appQuery} खोल रही हूँ…")
         val launched = launchInstalledApp(cmd.appQuery)
         if (!launched) {
             return DeviceExecutionResult(
@@ -298,9 +325,9 @@ class NivaDeviceController(
         }
 
         if (followUp != null && service != null) {
-            service.showOverlayStatus("${cmd.appQuery} में कर्सर काम शुरू कर रहा है…")
+            service.updateOverlayStatus("${cmd.appQuery} में कर्सर काम शुरू कर रहा है…")
             service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
-            return runAutonomousGoalInternal(service, cmd.rawCommand, maxSteps = 8)
+            return runAutonomousGoalInternal(service, cmd.rawCommand, maxSteps = DEFAULT_MAX_STEPS)
         }
 
         return DeviceExecutionResult(
@@ -310,19 +337,39 @@ class NivaDeviceController(
     }
 
     private suspend fun executeOpenSettings(cmd: DeviceCommand.OpenSettingsScreen): DeviceExecutionResult {
-        val intent = Intent(cmd.settingsAction).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val ok = runCatching {
-            appContext.startActivity(intent)
-            true
-        }.getOrDefault(false)
-
+        val ok = launchAction(cmd.settingsAction) || launchAction(Settings.ACTION_SETTINGS)
         return if (ok) {
             DeviceExecutionResult(handled = true, replyText = "${cmd.titleHindi} खोल दी गई हैं।")
         } else {
             DeviceExecutionResult(handled = true, replyText = "${cmd.titleHindi} नहीं खोली जा सकीं।")
         }
+    }
+
+    private suspend fun executeOpenSettingsAndAct(cmd: DeviceCommand.OpenSettingsAndAct): DeviceExecutionResult {
+        val service = NivaAccessibilityService.activeService
+        if (service == null) {
+            launchAction(cmd.settingsAction) || cmd.fallbackActions.any { launchAction(it) }
+            return DeviceExecutionResult(
+                handled = true,
+                replyText = "${cmd.titleHindi} खोल दी गई हैं। कर्सर से बटन अपने आप दबाने के लिए 'NIVA AI Cursor & Control' चालू करें।",
+                needsAccessibilityPrompt = true
+            )
+        }
+
+        _automationStatus.value = "${cmd.titleHindi} खोल रही हूँ…"
+        service.showOverlayStatus("${cmd.titleHindi} खोल रही हूँ…")
+
+        val launched = launchAction(cmd.settingsAction) || cmd.fallbackActions.any { launchAction(it) }
+        if (!launched) {
+            // Minimize NIVA and use Quick Settings if Settings intents aren't available
+            minimizeNivaIfForeground(service, "त्वरित सेटिंग्स खोल रही हूँ…")
+            service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "त्वरित सेटिंग्स खोल रही हूँ…")
+            delay(900L)
+        } else {
+            service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
+        }
+
+        return runAutonomousGoalInternal(service, cmd.goal, maxSteps = DEFAULT_MAX_STEPS)
     }
 
     private suspend fun executeClickOnScreen(cmd: DeviceCommand.ClickOnScreen): DeviceExecutionResult {
@@ -332,8 +379,9 @@ class NivaDeviceController(
             needsAccessibilityPrompt = true
         )
 
+        minimizeNivaIfForeground(service, "डिवाइस स्क्रीन पर जा रही हूँ…")
         service.showOverlayStatus("\"${cmd.targetLabel}\" ढूंढ रही हूँ…")
-        val snapshot = service.readScreenSnapshot()
+        val snapshot = service.readScreenSnapshot(allowOwnPackage = false)
         val needle = cmd.targetLabel.lowercase(Locale.ROOT)
         val directMatch = snapshot.elements.firstOrNull {
             it.label.lowercase(Locale.ROOT).contains(needle) ||
@@ -349,7 +397,7 @@ class NivaDeviceController(
             }
         }
 
-        return runAutonomousGoalInternal(service, "स्क्रीन पर \"${cmd.targetLabel}\" पर क्लिक करो", maxSteps = 5)
+        return runAutonomousGoalInternal(service, "स्क्रीन पर \"${cmd.targetLabel}\" पर क्लिक करो", maxSteps = 8)
     }
 
     private suspend fun executeTypeOnScreen(cmd: DeviceCommand.TypeTextOnScreen): DeviceExecutionResult {
@@ -359,9 +407,10 @@ class NivaDeviceController(
             needsAccessibilityPrompt = true
         )
 
-        val snapshot = service.readScreenSnapshot()
+        minimizeNivaIfForeground(service, "डिवाइस स्क्रीन पर जा रही हूँ…")
+        val snapshot = service.readScreenSnapshot(allowOwnPackage = false)
         val editable = snapshot.elements.firstOrNull { it.editable }
-            ?: return runAutonomousGoalInternal(service, "सर्च या टेक्स्ट बॉक्स ढूंढकर \"${cmd.text}\" टाइप करो", maxSteps = 5)
+            ?: return runAutonomousGoalInternal(service, "सर्च या टेक्स्ट बॉक्स ढूंढकर \"${cmd.text}\" टाइप करो", maxSteps = 8)
 
         val (ok, _) = service.typeIntoElement(
             element = editable,
@@ -382,6 +431,7 @@ class NivaDeviceController(
             replyText = "स्क्रॉल करने के लिए पहले Accessibility Settings में NIVA AI Cursor चालू करें।",
             needsAccessibilityPrompt = true
         )
+        minimizeNivaIfForeground(service, "डिवाइस स्क्रीन पर जा रही हूँ…")
         val label = if (cmd.down) "नीचे स्क्रॉल कर रही हूँ…" else "ऊपर स्क्रॉल कर रही हूँ…"
         service.showOverlayStatus(label)
         val ok = service.scrollScreen(cmd.down, label)
@@ -430,8 +480,116 @@ class NivaDeviceController(
             replyText = "कर्सर से स्क्रीन कंट्रोल करने के लिए कृपया Accessibility Settings में 'NIVA AI Cursor & Control' चालू करें।",
             needsAccessibilityPrompt = true
         )
-        service.showOverlayStatus("कर्सर सक्रिय: $goal")
+        service.showOverlayStatus("टास्क समझ रही हूँ…")
+        prepareRealDeviceScreenForGoal(service, goal)
         return runAutonomousGoalInternal(service, goal, maxSteps)
+    }
+
+    /**
+     * Understands whether a general AI cursor goal targets a Settings page, a specific app,
+     * or the device Home/current external screen, and ensures NIVA moves into the background
+     * before reading/clicking anything — so NIVA NEVER searches or clicks inside itself!
+     */
+    private suspend fun prepareRealDeviceScreenForGoal(
+        service: NivaAccessibilityService,
+        goal: String
+    ) {
+        val lower = goal.lowercase(Locale.ROOT)
+        var launchedExternal = false
+
+        // 1. Direct Settings shortcuts if goal mentions system toggles/settings
+        when {
+            listOf("mobile data", "network data", "internet data", "cellular data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+                .any { lower.contains(it) } -> {
+                launchedExternal = launchAction(Settings.ACTION_DATA_ROAMING_SETTINGS) ||
+                    launchAction(Settings.ACTION_WIRELESS_SETTINGS) ||
+                    launchAction(Settings.ACTION_SETTINGS)
+            }
+            listOf("wi-fi", "wifi", "वाईफाई", "वाई-फ़ाई").any { lower.contains(it) } -> {
+                launchedExternal = launchAction(Settings.ACTION_WIFI_SETTINGS) || launchAction(Settings.ACTION_SETTINGS)
+            }
+            listOf("bluetooth", "ब्लूटूथ").any { lower.contains(it) } -> {
+                launchedExternal = launchAction(Settings.ACTION_BLUETOOTH_SETTINGS) || launchAction(Settings.ACTION_SETTINGS)
+            }
+            listOf("dark mode", "dark theme", "डार्क मोड", "डार्क थीम").any { lower.contains(it) } -> {
+                launchedExternal = launchAction(Settings.ACTION_DISPLAY_SETTINGS) || launchAction(Settings.ACTION_SETTINGS)
+            }
+            listOf("airplane", "aeroplane", "flight mode", "एयरप्लेन", "फ्लाइट मोड").any { lower.contains(it) } -> {
+                launchedExternal = launchAction(Settings.ACTION_AIRPLANE_MODE_SETTINGS) || launchAction(Settings.ACTION_SETTINGS)
+            }
+            listOf("सेटिंग", "settings").any { lower.contains(it) } -> {
+                launchedExternal = launchAction(Settings.ACTION_SETTINGS)
+            }
+        }
+
+        // 2. If not a settings screen, check if goal names a known/installed app (e.g., Chrome, YouTube, Play Store, WhatsApp)
+        if (!launchedExternal) {
+            val targetApp = detectNamedAppInGoal(lower)
+            if (targetApp != null) {
+                service.updateOverlayStatus("$targetApp खोल रही हूँ…")
+                launchedExternal = launchInstalledApp(targetApp)
+            }
+        }
+
+        if (launchedExternal) {
+            service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 3_500L)
+            return
+        }
+
+        // 3. Otherwise minimize NIVA cleanly to background (Android Home Screen) so real device screen is inspected
+        minimizeNivaIfForeground(service, "NIVA बैकग्राउंड में जा रही है…")
+    }
+
+    private suspend fun minimizeNivaIfForeground(
+        service: NivaAccessibilityService,
+        statusText: String
+    ) {
+        if (service.isOwnAppInForeground() ||
+            service.readScreenSnapshot(allowOwnPackage = false).elements.isEmpty()
+        ) {
+            _automationStatus.value = statusText
+            service.updateOverlayStatus(statusText)
+            service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_HOME, statusText)
+            service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 2_800L)
+        }
+    }
+
+    private fun detectNamedAppInGoal(lowerGoal: String): String? {
+        val quickAliases = listOf(
+            "youtube" to "youtube",
+            "यूट्यूब" to "youtube",
+            "chrome" to "chrome",
+            "क्रोम" to "chrome",
+            "browser" to "browser",
+            "ब्राउज़र" to "browser",
+            "ब्राउजर" to "browser",
+            "google" to "browser",
+            "गूगल" to "browser",
+            "whatsapp" to "whatsapp",
+            "व्हाट्सऐप" to "whatsapp",
+            "play store" to "play store",
+            "प्ले स्टोर" to "play store",
+            "instagram" to "instagram",
+            "इंस्टाग्राम" to "instagram",
+            "telegram" to "telegram",
+            "टेलीग्राम" to "telegram",
+            "maps" to "maps",
+            "मैप" to "maps",
+            "clock" to "clock",
+            "घड़ी" to "clock",
+            "camera" to "camera",
+            "कैमरा" to "camera",
+            "gmail" to "gmail",
+            "spotify" to "spotify",
+            "calculator" to "calculator",
+            "कैलकुलेटर" to "calculator"
+        )
+        for ((token, alias) in quickAliases) {
+            if (lowerGoal.contains(token)) return alias
+        }
+        return getInstalledAppLabels().firstOrNull { label ->
+            label.length >= 3 && lowerGoal.contains(label.lowercase(Locale.ROOT))
+        }
     }
 
     private suspend fun runAutonomousGoalInternal(
@@ -447,8 +605,26 @@ class NivaDeviceController(
                 return DeviceExecutionResult(true, "आपकी कमांड पर कर्सर कंट्रोल रोक दिया गया है।")
             }
 
-            val snapshot = service.readScreenSnapshot()
-            val decision = planner.decideNextStep(goal, snapshot, history)
+            // Always read external device screen (NEVER NIVA's own UI)
+            val snapshot = service.readScreenSnapshot(allowOwnPackage = false)
+            if (snapshot.elements.isEmpty() && service.isOwnAppInForeground()) {
+                minimizeNivaIfForeground(service, "NIVA बैकग्राउंड में जा रही है…")
+            }
+
+            val activeSnapshot = if (snapshot.elements.isNotEmpty()) {
+                snapshot
+            } else {
+                service.waitForTargetAppWindow(avoidPackage = appContext.packageName, maxWaitMs = 1_800L)
+            }
+
+            val decision = planner.decideNextStep(
+                goal = goal,
+                snapshot = activeSnapshot,
+                previousSteps = history,
+                aiEngineMode = activeAiEngineMode,
+                webhookUrl = activeWebhookUrl,
+                sessionId = activeSessionId
+            )
             lastStatus = decision.statusHindi.ifBlank { lastStatus }
             _automationStatus.value = lastStatus
             service.updateOverlayStatus(lastStatus)
@@ -474,10 +650,10 @@ class NivaDeviceController(
 
                 PlannedUiActionType.CLICK -> {
                     val idx = decision.targetIndex
-                    val target = idx?.let { snapshot.elements.getOrNull(it) }
+                    val target = idx?.let { activeSnapshot.elements.getOrNull(it) }
                     if (target == null) {
                         history.add("Step $stepIdx: CLICK failed (invalid index $idx)")
-                        delay(400L)
+                        delay(450L)
                         continue
                     }
                     val ok = service.clickElement(target, lastStatus)
@@ -487,11 +663,11 @@ class NivaDeviceController(
 
                 PlannedUiActionType.TYPE -> {
                     val idx = decision.targetIndex
-                    val target = idx?.let { snapshot.elements.getOrNull(it) }
-                        ?: snapshot.elements.firstOrNull { it.editable }
+                    val target = idx?.let { activeSnapshot.elements.getOrNull(it) }
+                        ?: activeSnapshot.elements.firstOrNull { it.editable }
                     if (target == null || decision.inputText.isBlank()) {
                         history.add("Step $stepIdx: TYPE failed (no editable node)")
-                        delay(400L)
+                        delay(450L)
                         continue
                     }
                     val (ok, submitted) = service.typeIntoElement(
@@ -502,9 +678,10 @@ class NivaDeviceController(
                     )
                     history.add("Step $stepIdx: TYPE \"${decision.inputText}\" -> $ok (submitted=$submitted)")
                     delay(950L)
-                    val isMobileDataGoal = listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
-                        .any { goal.lowercase(Locale.ROOT).contains(it) }
-                    if (ok && submitted && decision.submitSearch && !isMobileDataGoal) {
+                    val isSettingsFlow = activeSnapshot.packageName.contains("settings") ||
+                        listOf("mobile data", "network data", "internet data", "मोबाइल डेटा", "wi-fi", "wifi", "bluetooth", "hotspot", "dark mode")
+                            .any { goal.lowercase(Locale.ROOT).contains(it) }
+                    if (ok && submitted && decision.submitSearch && !isSettingsFlow) {
                         service.updateOverlayStatus("\"${decision.inputText}\" सर्च हो गया")
                         return DeviceExecutionResult(true, "कर्सर ने \"${decision.inputText}\" सर्च कर दिया है।")
                     }
@@ -520,6 +697,12 @@ class NivaDeviceController(
                     service.scrollScreen(down = false, statusText = lastStatus)
                     history.add("Step $stepIdx: SCROLL_UP")
                     delay(750L)
+                }
+
+                PlannedUiActionType.OPEN_QUICK_SETTINGS -> {
+                    service.performGlobalNavigation(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, lastStatus)
+                    history.add("Step $stepIdx: OPEN_QUICK_SETTINGS")
+                    delay(1_100L)
                 }
 
                 PlannedUiActionType.BACK -> {
@@ -570,7 +753,6 @@ class NivaDeviceController(
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val activities = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrNull().orEmpty()
 
-        // Prefer matching by keyword priority (e.g. Chrome before generic fallback for browsers)
         for (kw in aliasKeywords) {
             val matched = activities.firstOrNull { resolveInfo ->
                 val pkg = resolveInfo.activityInfo.packageName.lowercase(Locale.ROOT)
@@ -589,7 +771,6 @@ class NivaDeviceController(
             }
         }
 
-        // Browser fallback: resolve any https VIEW handler cleanly
         if (isBrowserRequest) {
             val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
@@ -640,6 +821,7 @@ class NivaDeviceController(
 
     companion object {
         private const val TAG = "NivaDeviceController"
+        private const val DEFAULT_MAX_STEPS = 12
 
         fun detectCommand(rawInput: String): DeviceCommand? {
             val trimmed = rawInput.trim()
@@ -649,6 +831,8 @@ class NivaDeviceController(
             val hasDeviceActionVerb = lower.contains("खोल") || lower.contains("khol") || lower.contains("open") ||
                 lower.contains("लगा") || lower.contains("laga") || lower.contains("lgao") ||
                 lower.contains("सेट") || lower.contains("set") ||
+                lower.contains("बंद") || lower.contains("band") || lower.contains("ऑफ") || lower.contains("off") ||
+                lower.contains("चालू") || lower.contains("chalu") || lower.contains("ऑन") ||
                 lower.contains("क्लिक") || lower.contains("click") || lower.contains("tap") || lower.contains("dabao") ||
                 lower.contains("सर्च") || lower.contains("search") ||
                 lower.contains("टाइप") || lower.contains("type") || lower.contains("likho") ||
@@ -726,16 +910,77 @@ class NivaDeviceController(
                 return DeviceCommand.ScrollScreen(down = false)
             }
 
-            // 5. Quick system settings shortcuts (Wi-Fi, Bluetooth, Settings)
+            // 5. Connectivity & System Settings Toggles (Mobile Data, Wi-Fi, Bluetooth, Hotspot, Airplane, Dark Mode)
+            // Checked BEFORE extractOpenAppCommand so "चालू करो" doesn't misroute to opening an app!
+            val isToggleVerb = lower.contains("चालू") || lower.contains("chalu") ||
+                lower.contains("बंद") || lower.contains("band") ||
+                lower.contains("ऑन") || lower.contains(" on") ||
+                lower.contains("ऑफ") || lower.contains("ऑफ़") || lower.contains("off") ||
+                lower.contains("enable") || lower.contains("disable") ||
+                lower.contains("turn on") || lower.contains("turn off")
+            val isOpenVerb = lower.contains("खोल") || lower.contains("khol") || lower.contains("open")
+
             when {
-                (lower.contains("वाईफाई") || lower.contains("wi-fi") || lower.contains("wifi")) &&
-                    (lower.contains("खोल") || lower.contains("khol") || lower.contains("चालू") || lower.contains("chalu") ||
-                        lower.contains("बंद") || lower.contains("band") || lower.contains("open") || lower.contains("on") || lower.contains("off")) ->
-                    return DeviceCommand.OpenSettingsScreen(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi सेटिंग्स")
-                (lower.contains("ब्लूटूथ") || lower.contains("bluetooth")) &&
-                    (lower.contains("खोल") || lower.contains("khol") || lower.contains("चालू") || lower.contains("chalu") ||
-                        lower.contains("बंद") || lower.contains("band") || lower.contains("open") || lower.contains("on") || lower.contains("off")) ->
-                    return DeviceCommand.OpenSettingsScreen(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth सेटिंग्स")
+                listOf("mobile data", "network data", "internet data", "cellular data", "मोबाइल डेटा", "नेटवर्क डेटा", "इंटरनेट डेटा")
+                    .any { lower.contains(it) } && (isToggleVerb || isOpenVerb) ->
+                    return DeviceCommand.OpenSettingsAndAct(
+                        settingsAction = Settings.ACTION_DATA_ROAMING_SETTINGS,
+                        fallbackActions = listOf(Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS),
+                        titleHindi = "मोबाइल डेटा सेटिंग्स",
+                        goal = trimmed
+                    )
+
+                (lower.contains("वाईफाई") || lower.contains("वाई-फ़ाई") || lower.contains("wi-fi") || lower.contains("wifi")) -> {
+                    if (isToggleVerb) {
+                        return DeviceCommand.OpenSettingsAndAct(
+                            settingsAction = Settings.ACTION_WIFI_SETTINGS,
+                            fallbackActions = listOf(Settings.ACTION_SETTINGS),
+                            titleHindi = "Wi-Fi सेटिंग्स",
+                            goal = trimmed
+                        )
+                    } else if (isOpenVerb) {
+                        return DeviceCommand.OpenSettingsScreen(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi सेटिंग्स")
+                    }
+                }
+
+                (lower.contains("ब्लूटूथ") || lower.contains("bluetooth")) -> {
+                    if (isToggleVerb) {
+                        return DeviceCommand.OpenSettingsAndAct(
+                            settingsAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+                            fallbackActions = listOf(Settings.ACTION_SETTINGS),
+                            titleHindi = "Bluetooth सेटिंग्स",
+                            goal = trimmed
+                        )
+                    } else if (isOpenVerb) {
+                        return DeviceCommand.OpenSettingsScreen(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth सेटिंग्स")
+                    }
+                }
+
+                (lower.contains("हॉटस्पॉट") || lower.contains("hotspot")) && (isToggleVerb || isOpenVerb) ->
+                    return DeviceCommand.OpenSettingsAndAct(
+                        settingsAction = Settings.ACTION_WIRELESS_SETTINGS,
+                        fallbackActions = listOf(Settings.ACTION_SETTINGS),
+                        titleHindi = "Hotspot सेटिंग्स",
+                        goal = trimmed
+                    )
+
+                (lower.contains("फ्लाइट मोड") || lower.contains("एयरप्लेन") || lower.contains("airplane mode") || lower.contains("flight mode")) &&
+                    (isToggleVerb || isOpenVerb) ->
+                    return DeviceCommand.OpenSettingsAndAct(
+                        settingsAction = Settings.ACTION_AIRPLANE_MODE_SETTINGS,
+                        fallbackActions = listOf(Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS),
+                        titleHindi = "फ्लाइट मोड सेटिंग्स",
+                        goal = trimmed
+                    )
+
+                (lower.contains("डार्क मोड") || lower.contains("डार्क थीम") || lower.contains("dark mode") || lower.contains("dark theme")) &&
+                    (isToggleVerb || isOpenVerb) ->
+                    return DeviceCommand.OpenSettingsAndAct(
+                        settingsAction = Settings.ACTION_DISPLAY_SETTINGS,
+                        fallbackActions = listOf(Settings.ACTION_SETTINGS),
+                        titleHindi = "डिस्प्ले सेटिंग्स",
+                        goal = trimmed
+                    )
             }
 
             // 6. Open app (possibly with a follow-up task: "browser kholkar ye search kro")
@@ -884,7 +1129,13 @@ class NivaDeviceController(
                 val app = m.groupValues[1].trim()
                 val rest = m.groupValues[2].trim()
                     .takeIf { it.isNotEmpty() && it != "दो" && it != "दें" && !it.equals("do", ignoreCase = true) }
-                if (app.isNotEmpty() && !app.contains("अलार्म") && !app.contains("alarm", ignoreCase = true)) {
+                val lowerApp = app.lowercase(Locale.ROOT)
+                val isToggleNoun = listOf(
+                    "अलार्म", "alarm", "मोबाइल डेटा", "डेटा", "data", "वाईफाई", "wifi", "wi-fi",
+                    "ब्लूटूथ", "bluetooth", "हॉटस्पॉट", "hotspot", "डार्क मोड", "dark mode",
+                    "फ्लाइट मोड", "airplane", "लोकेशन", "location"
+                ).any { lowerApp.contains(it) }
+                if (app.isNotEmpty() && !isToggleNoun) {
                     return app to rest
                 }
             }

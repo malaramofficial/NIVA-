@@ -171,6 +171,11 @@ class NivaViewModel(
         voiceManager.warmUp()
         viewModelScope.launch {
             settings.collect { current ->
+                deviceController.updateAiConfig(
+                    mode = current.aiEngineMode,
+                    webhookUrl = current.webhookUrl,
+                    sessionId = current.sessionId
+                )
                 voiceManager.updateKokoroConfig(
                     mode = current.voiceEngineMode,
                     voiceId = current.kokoroVoiceId,

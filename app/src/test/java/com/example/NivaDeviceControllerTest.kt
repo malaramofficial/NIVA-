@@ -59,4 +59,16 @@ class NivaDeviceControllerTest {
         assertEquals("ठीक है, मैं अभी खोल देती हूँ।", reply)
         assertEquals("Chrome खोलो और Jaipur weather सर्च करो", goal)
     }
+
+    @Test
+    fun detectsMobileDataToggleWithoutMisroutingAsAppLaunch() {
+        val offCmd = NivaDeviceController.detectCommand("मोबाइल डेटा बंद करो")
+        assertTrue(offCmd is DeviceCommand.OpenSettingsAndAct)
+
+        val onCmd = NivaDeviceController.detectCommand("मोबाइल डेटा चालू करो")
+        assertTrue(onCmd is DeviceCommand.OpenSettingsAndAct)
+
+        val wifiCmd = NivaDeviceController.detectCommand("Wi-Fi बंद करो")
+        assertTrue(wifiCmd is DeviceCommand.OpenSettingsAndAct)
+    }
 }

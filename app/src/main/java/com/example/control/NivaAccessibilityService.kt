@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,7 +31,8 @@ data class UiNodeSummary(
     val scrollable: Boolean,
     val checkable: Boolean,
     val checked: Boolean,
-    val bounds: Rect
+    val bounds: Rect,
+    val stateDescription: String = ""
 ) {
     val centerX: Float get() = bounds.exactCenterX()
     val centerY: Float get() = bounds.exactCenterY()
@@ -48,10 +50,12 @@ data class ScreenSnapshot(
                 if (el.clickable) add("clickable")
                 if (el.editable) add("editable")
                 if (el.scrollable) add("scrollable")
+                if (el.checkable) add("checkable")
                 if (el.checked) add("checked")
             }.joinToString(",")
             val idPart = if (el.viewId.isNotBlank()) " id=${el.viewId}" else ""
-            appendLine("[${el.index}] ${el.className} \"${elLabelOrPlaceholder(el)}\"$idPart ($flags) @(${el.centerX.toInt()},${el.centerY.toInt()})")
+            val statePart = if (el.stateDescription.isNotBlank()) " state=\"${el.stateDescription}\"" else ""
+            appendLine("[${el.index}] ${el.className} \"${elLabelOrPlaceholder(el)}\"$idPart$statePart ($flags) @(${el.centerX.toInt()},${el.centerY.toInt()})")
         }
     }
 
@@ -126,16 +130,31 @@ class NivaAccessibilityService : AccessibilityService() {
         cursorOverlay?.hideNow()
     }
 
-    fun readScreenSnapshot(): ScreenSnapshot {
+    fun isOwnAppInForeground(): Boolean {
+        val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (activePkg == packageName) return true
+        if (activePkg.isNotBlank()) return false
+        return _currentPackage.value == packageName
+    }
+
+    fun readScreenSnapshot(allowOwnPackage: Boolean = false): ScreenSnapshot {
         val dm = resources.displayMetrics
         val screenRect = Rect(0, 0, dm.widthPixels, dm.heightPixels)
 
-        val root = selectBestApplicationRoot() ?: return ScreenSnapshot(_currentPackage.value, emptyList())
+        val root = selectBestApplicationRoot(allowOwnPackage = allowOwnPackage)
+            ?: return ScreenSnapshot(
+                packageName = if (allowOwnPackage) _currentPackage.value else "",
+                elements = emptyList()
+            )
         val pkg = root.packageName?.toString().orEmpty().ifBlank { _currentPackage.value }
+        if (!allowOwnPackage && pkg == packageName) {
+            return ScreenSnapshot(packageName = pkg, elements = emptyList())
+        }
+
         val results = mutableListOf<UiNodeSummary>()
 
         fun visit(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || results.size >= MAX_NODES || depth > 22) return
+            if (node == null || results.size >= MAX_NODES || depth > 24) return
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val isVisibleOnScreen = node.isVisibleToUser &&
@@ -151,19 +170,51 @@ class NivaAccessibilityService : AccessibilityService() {
             } else {
                 ""
             }
+            val rawStateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                node.stateDescription?.toString()?.trim().orEmpty()
+            } else {
+                ""
+            }
+
             var label = when {
                 rawText.isNotEmpty() -> rawText
                 rawDesc.isNotEmpty() -> rawDesc
                 else -> rawHint
-            }.take(80)
+            }.take(90)
 
             val viewId = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
             val shortClass = node.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
-            val isActionable = node.isClickable || node.isEditable || node.isCheckable || node.isScrollable
+            var isCheckable = node.isCheckable ||
+                shortClass.contains("Switch", ignoreCase = true) ||
+                shortClass.contains("CheckBox", ignoreCase = true) ||
+                shortClass.contains("ToggleButton", ignoreCase = true)
+            var isChecked = node.isChecked || isPositiveStateText(rawStateDesc)
+            var effectiveStateDesc = rawStateDesc
 
-            if (label.isEmpty() && node.isClickable && node.childCount in 1..6) {
-                label = collectDirectDescendantLabel(node).take(80)
+            if (isCheckable && (label.isEmpty() || isGenericToggleWord(label))) {
+                val siblingText = collectSiblingLabelFromAncestors(node)
+                if (siblingText.isNotEmpty()) {
+                    label = siblingText.take(90)
+                }
             }
+
+            if (node.isClickable && node.childCount in 1..8) {
+                if (label.isEmpty()) {
+                    label = collectDirectDescendantLabel(node, maxDepth = 3).take(90)
+                }
+                if (!isCheckable) {
+                    val childSwitch = findCheckableDescendant(node, maxDepth = 3)
+                    if (childSwitch != null) {
+                        isCheckable = true
+                        isChecked = childSwitch.checked
+                        if (effectiveStateDesc.isEmpty()) {
+                            effectiveStateDesc = childSwitch.stateDesc
+                        }
+                    }
+                }
+            }
+
+            val isActionable = node.isClickable || node.isEditable || isCheckable || node.isScrollable
 
             if (isVisibleOnScreen && (isActionable || label.isNotEmpty())) {
                 results.add(
@@ -175,9 +226,10 @@ class NivaAccessibilityService : AccessibilityService() {
                         clickable = node.isClickable,
                         editable = node.isEditable,
                         scrollable = node.isScrollable,
-                        checkable = node.isCheckable,
-                        checked = node.isChecked,
-                        bounds = rect
+                        checkable = isCheckable,
+                        checked = isChecked,
+                        bounds = rect,
+                        stateDescription = effectiveStateDesc
                     )
                 )
             }
@@ -193,10 +245,69 @@ class NivaAccessibilityService : AccessibilityService() {
         return ScreenSnapshot(packageName = pkg, elements = results)
     }
 
+    private data class CheckableInfo(val checked: Boolean, val stateDesc: String)
+
+    private fun findCheckableDescendant(parent: AccessibilityNodeInfo, maxDepth: Int = 3): CheckableInfo? {
+        var found: CheckableInfo? = null
+        var checkableCount = 0
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > maxDepth || checkableCount > 1) return
+            val cls = node.className?.toString().orEmpty()
+            val checkable = node.isCheckable ||
+                cls.contains("Switch", ignoreCase = true) ||
+                cls.contains("CheckBox", ignoreCase = true) ||
+                cls.contains("ToggleButton", ignoreCase = true)
+            if (depth > 0 && checkable) {
+                checkableCount++
+                val sDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    node.stateDescription?.toString()?.trim().orEmpty()
+                } else {
+                    ""
+                }
+                found = CheckableInfo(
+                    checked = node.isChecked || isPositiveStateText(sDesc),
+                    stateDesc = sDesc
+                )
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(parent, 0)
+        // Only propagate onto a row when it wraps exactly one toggle/checkable control
+        return if (checkableCount == 1) found else null
+    }
+
+    private fun collectSiblingLabelFromAncestors(node: AccessibilityNodeInfo): String {
+        var cur = node.parent
+        var hops = 0
+        while (cur != null && hops < 2) {
+            val text = collectDirectDescendantLabel(cur, maxDepth = 2)
+                .split(" · ")
+                .filter { it.isNotBlank() && !isGenericToggleWord(it) }
+                .joinToString(" · ")
+            if (text.isNotBlank()) return text
+            cur = cur.parent
+            hops++
+        }
+        return ""
+    }
+
+    private fun isGenericToggleWord(text: String): Boolean {
+        val l = text.trim().lowercase()
+        return l == "on" || l == "off" || l == "चालू" || l == "बंद" || l == "switch"
+    }
+
+    private fun isPositiveStateText(state: String): Boolean {
+        val l = state.trim().lowercase()
+        return l == "on" || l == "चालू" || l == "enabled" || l == "checked" || l == "selected"
+    }
+
     private fun collectDirectDescendantLabel(parent: AccessibilityNodeInfo, maxDepth: Int = 2): String {
         val parts = mutableListOf<String>()
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > maxDepth || parts.size >= 3) return
+            if (node == null || depth > maxDepth || parts.size >= 4) return
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
             val chosen = t.ifEmpty { d }
@@ -222,28 +333,58 @@ class NivaAccessibilityService : AccessibilityService() {
         scheduleOverlayHide(1_400L)
     }
 
-    private fun selectBestApplicationRoot(): AccessibilityNodeInfo? {
-        val active = rootInActiveWindow
-        val activePkg = active?.packageName?.toString().orEmpty()
-        if (active != null && activePkg.isNotBlank() && activePkg != packageName && activePkg != "com.android.systemui") {
-            return active
+    private fun isWindowUsable(
+        root: AccessibilityNodeInfo?,
+        allowOwnPackage: Boolean
+    ): Boolean {
+        if (root == null) return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isBlank()) return false
+        if (!allowOwnPackage && pkg == packageName) return false
+        if (pkg == "com.android.systemui") {
+            val rect = Rect()
+            root.getBoundsInScreen(rect)
+            val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+            // Ignore thin status bar strips; allow full interactive SystemUI like Quick Settings / Permission dialogs
+            return rect.height() >= (screenH * 0.14f)
         }
-        val appWindowRoot = runCatching {
-            windows.firstOrNull { win ->
-                val root = win.root
-                val pkg = root?.packageName?.toString().orEmpty()
-                win.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    root != null &&
-                    pkg.isNotBlank() &&
-                    pkg != packageName
-            }?.root
-        }.getOrNull()
-        return appWindowRoot ?: active
+        return true
     }
 
-    suspend fun waitForTargetAppWindow(avoidPackage: String, maxWaitMs: Long = 3_200L): ScreenSnapshot {
+    private fun selectBestApplicationRoot(allowOwnPackage: Boolean = false): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        if (isWindowUsable(active, allowOwnPackage)) {
+            return active
+        }
+
+        val allWindows = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
+        val appWindowRoot = allWindows
+            .asSequence()
+            .filter { win ->
+                val root = win.root
+                (win.type == AccessibilityWindowInfo.TYPE_APPLICATION || win.type == AccessibilityWindowInfo.TYPE_SYSTEM) &&
+                    isWindowUsable(root, allowOwnPackage)
+            }
+            .sortedByDescending { win ->
+                var priority = 0
+                if (win.isFocused) priority += 4
+                if (win.isActive) priority += 2
+                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) priority += 1
+                priority
+            }
+            .firstOrNull()
+            ?.root
+
+        return if (allowOwnPackage) {
+            appWindowRoot ?: active
+        } else {
+            appWindowRoot
+        }
+    }
+
+    suspend fun waitForTargetAppWindow(avoidPackage: String, maxWaitMs: Long = 3_500L): ScreenSnapshot {
         val deadline = System.currentTimeMillis() + maxWaitMs
-        var latest = readScreenSnapshot()
+        var latest = readScreenSnapshot(allowOwnPackage = false)
         while (System.currentTimeMillis() < deadline) {
             if (latest.packageName.isNotBlank() &&
                 latest.packageName != avoidPackage &&
@@ -251,8 +392,8 @@ class NivaAccessibilityService : AccessibilityService() {
             ) {
                 return latest
             }
-            kotlinx.coroutines.delay(350L)
-            latest = readScreenSnapshot()
+            kotlinx.coroutines.delay(250L)
+            latest = readScreenSnapshot(allowOwnPackage = false)
         }
         return latest
     }
@@ -264,7 +405,6 @@ class NivaAccessibilityService : AccessibilityService() {
         val gestured = dispatchTapGesture(x, y)
         if (gestured) return true
 
-        // Fallback to AccessibilityNodeInfo ACTION_CLICK
         val matchingNode = findMatchingNodeByBounds(element.bounds, element.label)
         return matchingNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
     }
@@ -288,13 +428,22 @@ class NivaAccessibilityService : AccessibilityService() {
         dispatchTapGesture(x, y)
 
         // Allow browsers/apps (like Chrome omnibox) to expand from placeholder into a focused EditText
-        kotlinx.coroutines.delay(450L)
+        kotlinx.coroutines.delay(550L)
 
-        val activeRoot = selectBestApplicationRoot() ?: rootInActiveWindow
-        val matched = findMatchingNodeByBounds(element.bounds, element.label)?.takeIf { it.isEditable }
-        val focusedInput = activeRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
-        val node = focusedInput ?: matched ?: findFirstEditableNode(activeRoot)
-            ?: return (false to false)
+        var activeRoot = selectBestApplicationRoot(allowOwnPackage = false) ?: rootInActiveWindow
+        var matched = findMatchingNodeByBounds(element.bounds, element.label)?.takeIf { it.isEditable }
+        var focusedInput = activeRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+        var node = focusedInput ?: matched ?: findFirstEditableNode(activeRoot)
+
+        if (node == null) {
+            kotlinx.coroutines.delay(350L)
+            activeRoot = selectBestApplicationRoot(allowOwnPackage = false) ?: rootInActiveWindow
+            matched = findMatchingNodeByBounds(element.bounds, element.label)?.takeIf { it.isEditable }
+            focusedInput = activeRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+            node = focusedInput ?: matched ?: findFirstEditableNode(activeRoot)
+        }
+
+        if (node == null) return (false to false)
 
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
@@ -303,7 +452,7 @@ class NivaAccessibilityService : AccessibilityService() {
         val setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         var submitted = false
         if (setOk && submitSearch) {
-            kotlinx.coroutines.delay(220L)
+            kotlinx.coroutines.delay(240L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 submitted = node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }
@@ -317,9 +466,9 @@ class NivaAccessibilityService : AccessibilityService() {
         val startY = if (down) dm.heightPixels * 0.72f else dm.heightPixels * 0.30f
         val endY = if (down) dm.heightPixels * 0.28f else dm.heightPixels * 0.72f
 
-        cursorOverlay?.animateMoveTo(x, startY, statusText, durationMs = 240L)
-        cursorOverlay?.animateMoveTo(x, endY, statusText, durationMs = 360L)
-        return dispatchSwipeGesture(x, startY, x, endY, durationMs = 340L)
+        cursorOverlay?.animateMoveTo(x, startY, statusText, durationMs = 220L)
+        cursorOverlay?.animateMoveTo(x, endY, statusText, durationMs = 340L)
+        return dispatchSwipeGesture(x, startY, x, endY, durationMs = 320L)
     }
 
     fun performGlobalNavigation(action: Int, statusText: String): Boolean {
@@ -328,7 +477,7 @@ class NivaAccessibilityService : AccessibilityService() {
     }
 
     private fun findMatchingNodeByBounds(targetBounds: Rect, targetLabel: String): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
+        val root = selectBestApplicationRoot(allowOwnPackage = false) ?: rootInActiveWindow ?: return null
         fun search(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
             if (node == null) return null
             val r = Rect()
@@ -343,7 +492,10 @@ class NivaAccessibilityService : AccessibilityService() {
         search(root)?.let { return it }
 
         if (targetLabel.isNotBlank()) {
-            return root.findAccessibilityNodeInfosByText(targetLabel)?.firstOrNull()
+            val primaryText = targetLabel.substringBefore(" · ").trim()
+            if (primaryText.isNotEmpty()) {
+                return root.findAccessibilityNodeInfosByText(primaryText)?.firstOrNull()
+            }
         }
         return null
     }
@@ -414,7 +566,7 @@ class NivaAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "NivaAccessibility"
-        private const val MAX_NODES = 90
+        private const val MAX_NODES = 130
 
         @Volatile
         var activeService: NivaAccessibilityService? = null
