@@ -82,8 +82,49 @@ class NivaNotificationHelper(context: Context) {
         }
     }
 
-    private companion object {
-        const val CHANNEL_ID = "niva_proactive"
-        const val NOTIFICATION_ID = 4201
+    fun showMorningBriefNotification(hour: Int, minute: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ActivityCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val formatted = String.format(java.util.Locale.getDefault(), "%02d:%02d", hour, minute)
+        val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_LAUNCH_ACTION, LAUNCH_SPEAK_DAILY_PLAN)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            1002,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val message = "सुप्रभात! ($formatted) टैप करें ताकि NIVA आज का पूरा प्लान और ज़रूरी काम आवाज़ में सुनाए।"
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_niva_notification)
+            .setContentTitle("NIVA Daily Voice Plan")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(appContext).notify(MORNING_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    companion object {
+        const val EXTRA_LAUNCH_ACTION = "niva_launch_action"
+        const val LAUNCH_SPEAK_DAILY_PLAN = "speak_daily_plan"
+        private const val CHANNEL_ID = "niva_proactive"
+        private const val NOTIFICATION_ID = 4201
+        private const val MORNING_NOTIFICATION_ID = 4202
     }
 }

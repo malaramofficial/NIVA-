@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AiEngineMode
 import com.example.data.model.CompanionSettings
+import com.example.data.model.CreatorGoal
 import com.example.data.model.KokoroVoicePreset
 import com.example.data.model.VoiceEngineMode
 import kotlinx.coroutines.flow.Flow
@@ -36,6 +37,13 @@ class CompanionPreferences(context: Context) {
         val KOKORO_VOICE_ID = stringPreferencesKey("kokoro_voice_id")
         val KOKORO_SERVER_URL = stringPreferencesKey("kokoro_server_url")
         val KOKORO_SPEECH_SPEED = floatPreferencesKey("kokoro_speech_speed")
+        val MORNING_BRIEF_ENABLED = booleanPreferencesKey("morning_brief_enabled")
+        val MORNING_BRIEF_HOUR = intPreferencesKey("morning_brief_hour")
+        val MORNING_BRIEF_MINUTE = intPreferencesKey("morning_brief_minute")
+        val CREATOR_TARGET_VIDEOS = intPreferencesKey("creator_target_videos")
+        val CREATOR_DONE_VIDEOS = intPreferencesKey("creator_done_videos")
+        val CREATOR_NICHE = stringPreferencesKey("creator_niche")
+        val CREATOR_FOCUS = stringPreferencesKey("creator_focus")
     }
 
     val settingsFlow: Flow<CompanionSettings> = dataStore.data.map { prefs ->
@@ -60,7 +68,16 @@ class CompanionPreferences(context: Context) {
             voiceEngineMode = voiceMode,
             kokoroVoiceId = voiceId,
             kokoroServerUrl = prefs[Keys.KOKORO_SERVER_URL]?.trim().orEmpty(),
-            kokoroSpeechSpeed = (prefs[Keys.KOKORO_SPEECH_SPEED] ?: 1.0f).coerceIn(0.75f, 1.35f)
+            kokoroSpeechSpeed = (prefs[Keys.KOKORO_SPEECH_SPEED] ?: 1.0f).coerceIn(0.75f, 1.35f),
+            morningBriefEnabled = prefs[Keys.MORNING_BRIEF_ENABLED] ?: false,
+            morningBriefHour = (prefs[Keys.MORNING_BRIEF_HOUR] ?: 9).coerceIn(0, 23),
+            morningBriefMinute = (prefs[Keys.MORNING_BRIEF_MINUTE] ?: 0).coerceIn(0, 59),
+            creatorGoal = CreatorGoal(
+                targetVideosPerWeek = (prefs[Keys.CREATOR_TARGET_VIDEOS] ?: 3).coerceIn(1, 30),
+                videosDoneThisWeek = (prefs[Keys.CREATOR_DONE_VIDEOS] ?: 0).coerceIn(0, 60),
+                channelNiche = prefs[Keys.CREATOR_NICHE]?.trim().orEmpty(),
+                monetizationFocus = prefs[Keys.CREATOR_FOCUS]?.trim().orEmpty()
+            )
         )
     }
 
@@ -131,6 +148,23 @@ class CompanionPreferences(context: Context) {
 
     suspend fun setKokoroSpeechSpeed(speed: Float) {
         dataStore.edit { it[Keys.KOKORO_SPEECH_SPEED] = speed.coerceIn(0.75f, 1.35f) }
+    }
+
+    suspend fun setMorningBriefSchedule(enabled: Boolean, hour: Int, minute: Int) {
+        dataStore.edit {
+            it[Keys.MORNING_BRIEF_ENABLED] = enabled
+            it[Keys.MORNING_BRIEF_HOUR] = hour.coerceIn(0, 23)
+            it[Keys.MORNING_BRIEF_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun setCreatorGoal(goal: CreatorGoal) {
+        dataStore.edit {
+            it[Keys.CREATOR_TARGET_VIDEOS] = goal.targetVideosPerWeek.coerceIn(1, 30)
+            it[Keys.CREATOR_DONE_VIDEOS] = goal.videosDoneThisWeek.coerceIn(0, 60)
+            it[Keys.CREATOR_NICHE] = goal.channelNiche.trim().take(80)
+            it[Keys.CREATOR_FOCUS] = goal.monetizationFocus.trim().take(120)
+        }
     }
 
     companion object {

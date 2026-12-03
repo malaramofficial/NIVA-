@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CompanionPresence
+import com.example.ui.theme.NivaCrimson
 import com.example.ui.theme.NivaCyan
 import com.example.ui.theme.NivaGreen
 import com.example.ui.theme.NivaPink
@@ -32,6 +33,7 @@ import com.example.ui.theme.NivaViolet
 import com.example.ui.theme.NivaVioletDeep
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
@@ -241,21 +243,79 @@ fun NivaHologram(
             center = coreCenter
         )
 
-        // 5. Tilted Holographic Wireframe Rings
+        // 5. Segmented HUD Radar Rings & Degree Ticks
+        val outerTickRadius = coreRadius * 1.56f
+        val tickCount = 36
+        for (i in 0 until tickCount) {
+            val angleRad = ((i * (360f / tickCount)) + orbitAngle * 0.35f) * (PI / 180.0)
+            val isMajor = i % 3 == 0
+            val innerR = outerTickRadius - if (isMajor) 4.dp.toPx() else 2.dp.toPx()
+            val start = Offset(
+                coreCenter.x + (cos(angleRad) * innerR).toFloat(),
+                coreCenter.y + (sin(angleRad) * innerR).toFloat()
+            )
+            val end = Offset(
+                coreCenter.x + (cos(angleRad) * outerTickRadius).toFloat(),
+                coreCenter.y + (sin(angleRad) * outerTickRadius).toFloat()
+            )
+            drawLine(
+                color = if (isMajor) secondaryGlow.copy(alpha = 0.50f) else primaryGlow.copy(alpha = 0.24f),
+                start = start,
+                end = end,
+                strokeWidth = if (isMajor) 1.4.dp.toPx() else 0.9.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+
+        val hudArcColor = if (presence == CompanionPresence.THINKING || presence == CompanionPresence.LISTENING) {
+            NivaCrimson
+        } else {
+            secondaryGlow
+        }
+        val segRadiusOuter = coreRadius * 1.42f
+        val segTopLeftOuter = Offset(coreCenter.x - segRadiusOuter, coreCenter.y - segRadiusOuter)
+        val segSizeOuter = Size(segRadiusOuter * 2f, segRadiusOuter * 2f)
+        for (seg in 0 until 3) {
+            drawArc(
+                color = hudArcColor.copy(alpha = 0.62f),
+                startAngle = orbitAngle + seg * 120f,
+                sweepAngle = 72f,
+                useCenter = false,
+                topLeft = segTopLeftOuter,
+                size = segSizeOuter,
+                style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+
+        val segRadiusInner = coreRadius * 1.24f
+        val segTopLeftInner = Offset(coreCenter.x - segRadiusInner, coreCenter.y - segRadiusInner)
+        val segSizeInner = Size(segRadiusInner * 2f, segRadiusInner * 2f)
+        for (seg in 0 until 4) {
+            drawArc(
+                color = primaryGlow.copy(alpha = 0.52f),
+                startAngle = -orbitAngle * 1.35f + seg * 90f,
+                sweepAngle = 52f,
+                useCenter = false,
+                topLeft = segTopLeftInner,
+                size = segSizeInner,
+                style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+
         rotate(degrees = orbitAngle - 24f, pivot = coreCenter) {
             drawOval(
-                color = secondaryGlow.copy(alpha = 0.45f),
-                topLeft = Offset(coreCenter.x - coreRadius * 1.38f, coreCenter.y - coreRadius * 0.66f),
-                size = Size(coreRadius * 2.76f, coreRadius * 1.32f),
-                style = Stroke(width = 1.5.dp.toPx())
+                color = secondaryGlow.copy(alpha = 0.34f),
+                topLeft = Offset(coreCenter.x - coreRadius * 1.38f, coreCenter.y - coreRadius * 0.64f),
+                size = Size(coreRadius * 2.76f, coreRadius * 1.28f),
+                style = Stroke(width = 1.2.dp.toPx())
             )
         }
         rotate(degrees = -orbitAngle + 28f, pivot = coreCenter) {
             drawOval(
-                color = primaryGlow.copy(alpha = 0.36f),
-                topLeft = Offset(coreCenter.x - coreRadius * 1.52f, coreCenter.y - coreRadius * 0.78f),
-                size = Size(coreRadius * 3.04f, coreRadius * 1.56f),
-                style = Stroke(width = 1.2.dp.toPx())
+                color = primaryGlow.copy(alpha = 0.28f),
+                topLeft = Offset(coreCenter.x - coreRadius * 1.50f, coreCenter.y - coreRadius * 0.74f),
+                size = Size(coreRadius * 3.00f, coreRadius * 1.48f),
+                style = Stroke(width = 1.0.dp.toPx())
             )
         }
 

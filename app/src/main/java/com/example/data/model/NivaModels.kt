@@ -55,6 +55,42 @@ data class ResearchReport(
     val alternatives: List<String>
 )
 
+data class MeetingCallNote(
+    val id: String = "",
+    val title: String = "",
+    val category: String = "Call / Brand Deal",
+    val summary: String = "",
+    val budget: String = "",
+    val deadline: String = "",
+    val deliverables: String = "",
+    val actionItems: List<String> = emptyList(),
+    val rawInput: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class MarketHeadline(
+    val title: String,
+    val source: String,
+    val publishedAt: String,
+    val link: String = ""
+)
+
+data class PreMarketBrief(
+    val fetchedAtLabel: String,
+    val aiSummary: String,
+    val themes: List<String>,
+    val watchpoints: List<String>,
+    val headlines: List<MarketHeadline>,
+    val disclaimer: String = "केवल जानकारी व शैक्षिक उद्देश्य के लिए — वित्तीय सलाह नहीं।"
+)
+
+data class CreatorGoal(
+    val targetVideosPerWeek: Int = 3,
+    val videosDoneThisWeek: Int = 0,
+    val channelNiche: String = "",
+    val monetizationFocus: String = ""
+)
+
 enum class AiEngineMode(val label: String, val description: String) {
     N8N_WEBHOOK("NIVA n8n Webhook (Default)", "Connects directly to your n8n workflow webhook"),
     HYBRID("n8n + Gemini Direct Fallback", "Tries your n8n webhook first, falls back to direct Gemini API"),
@@ -110,7 +146,11 @@ data class CompanionSettings(
     val voiceEngineMode: VoiceEngineMode = VoiceEngineMode.KOKORO_ON_DEVICE,
     val kokoroVoiceId: String = KokoroVoicePreset.HF_ALPHA.id,
     val kokoroServerUrl: String = "",
-    val kokoroSpeechSpeed: Float = 1.0f
+    val kokoroSpeechSpeed: Float = 1.0f,
+    val morningBriefEnabled: Boolean = false,
+    val morningBriefHour: Int = 9,
+    val morningBriefMinute: Int = 0,
+    val creatorGoal: CreatorGoal = CreatorGoal()
 ) {
     companion object {
         const val DEFAULT_NIVA_WEBHOOK_URL = "https://malaramofficial.app.n8n.cloud/webhook/niva-chat"

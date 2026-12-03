@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.data.model.CreatorIdea
 import com.example.data.model.GeneratedIdeaDraft
+import com.example.data.model.MeetingCallNote
 import com.example.data.model.NivaMemory
 import com.example.data.model.NivaMessage
 import com.example.data.model.NivaTask
@@ -33,6 +34,7 @@ class LocalDevNivaStore(context: Context) {
     private val _tasks = MutableStateFlow<List<NivaTask>>(emptyList())
     private val _messages = MutableStateFlow<List<NivaMessage>>(emptyList())
     private val _creatorIdeas = MutableStateFlow<List<CreatorIdea>>(emptyList())
+    private val _meetingNotes = MutableStateFlow<List<MeetingCallNote>>(emptyList())
 
     @Volatile
     private var loaded = false
@@ -63,6 +65,11 @@ class LocalDevNivaStore(context: Context) {
         emitAll(_creatorIdeas.asStateFlow())
     }
 
+    fun observeMeetingNotes(): Flow<List<MeetingCallNote>> = flow {
+        ensureLoaded()
+        emitAll(_meetingNotes.asStateFlow())
+    }
+
     private suspend fun ensureLoaded() {
         if (loaded) return
         mutex.withLock {
@@ -75,6 +82,7 @@ class LocalDevNivaStore(context: Context) {
                         _tasks.value = parseTasks(root.optJSONArray("tasks"))
                         _messages.value = parseMessages(root.optJSONArray("messages"))
                         _creatorIdeas.value = parseCreatorIdeas(root.optJSONArray("creator_ideas"))
+                        _meetingNotes.value = parseMeetingNotes(root.optJSONArray("meeting_notes"))
                     }.onFailure { err ->
                         Log.w(TAG, "Failed to read local store", err)
                     }
@@ -136,6 +144,22 @@ class LocalDevNivaStore(context: Context) {
                             put("caption", idea.caption)
                             put("createdAtMs", idea.createdAtMs)
                             put("updatedAtMs", idea.updatedAtMs)
+                        })
+                    }
+                })
+                put("meeting_notes", JSONArray().apply {
+                    _meetingNotes.value.forEach { note ->
+                        put(JSONObject().apply {
+                            put("id", note.id)
+                            put("title", note.title)
+                            put("category", note.category)
+                            put("summary", note.summary)
+                            put("budget", note.budget)
+                            put("deadline", note.deadline)
+                            put("deliverables", note.deliverables)
+                            put("actionItems", JSONArray(note.actionItems))
+                            put("rawInput", note.rawInput)
+                            put("createdAtMs", note.createdAtMs)
                         })
                     }
                 })
@@ -267,6 +291,26 @@ class LocalDevNivaStore(context: Context) {
         }
     }
 
+    suspend fun saveMeetingNote(note: MeetingCallNote) {
+        ensureLoaded()
+        mutex.withLock {
+            val resolved = note.copy(
+                id = note.id.ifBlank { UUID.randomUUID().toString() },
+                createdAtMs = if (note.createdAtMs > 0L) note.createdAtMs else System.currentTimeMillis()
+            )
+            _meetingNotes.value = listOf(resolved) + _meetingNotes.value
+            persistLocked()
+        }
+    }
+
+    suspend fun deleteMeetingNote(noteId: String) {
+        ensureLoaded()
+        mutex.withLock {
+            _meetingNotes.value = _meetingNotes.value.filterNot { it.id == noteId }
+            persistLocked()
+        }
+    }
+
     suspend fun clearAll() {
         ensureLoaded()
         mutex.withLock {
@@ -274,6 +318,7 @@ class LocalDevNivaStore(context: Context) {
             _tasks.value = emptyList()
             _messages.value = emptyList()
             _creatorIdeas.value = emptyList()
+            _meetingNotes.value = emptyList()
             persistLocked()
         }
     }
@@ -342,6 +387,33 @@ class LocalDevNivaStore(context: Context) {
                 caption = o.optString("caption"),
                 createdAtMs = created,
                 updatedAtMs = o.optLong("updatedAtMs", created)
+            )
+        }
+    }
+
+    private fun parseMeetingNotes(arr: JSONArray?): List<MeetingCallNote> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val actionArr = o.optJSONArray("actionItems")
+            val actions = if (actionArr != null) {
+                (0 until actionArr.length()).mapNotNull { idx ->
+                    actionArr.optString(idx).trim().takeIf { it.isNotEmpty() }
+                }
+            } else {
+                emptyList()
+            }
+            MeetingCallNote(
+                id = o.optString("id"),
+                title = o.optString("title"),
+                category = o.optString("category", "Call / Brand Deal"),
+                summary = o.optString("summary"),
+                budget = o.optString("budget"),
+                deadline = o.optString("deadline"),
+                deliverables = o.optString("deliverables"),
+                actionItems = actions,
+                rawInput = o.optString("rawInput"),
+                createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis())
             )
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.local.LocalDevNivaStore
 import com.example.data.model.CreatorIdea
 import com.example.data.model.GeneratedIdeaDraft
+import com.example.data.model.MeetingCallNote
 import com.example.data.model.NivaMemory
 import com.example.data.model.NivaMessage
 import com.example.data.model.NivaTask
@@ -23,6 +24,8 @@ class NivaDataRepository(
     fun observeMessages(): Flow<List<NivaMessage>> = localStore.observeMessages()
 
     fun observeCreatorIdeas(): Flow<List<CreatorIdea>> = localStore.observeCreatorIdeas()
+
+    fun observeMeetingNotes(): Flow<List<MeetingCallNote>> = localStore.observeMeetingNotes()
 
     suspend fun addMemory(text: String, category: String): Result<Unit> = runCatching {
         val cleanText = text.trim()
@@ -72,6 +75,18 @@ class NivaDataRepository(
     suspend fun deleteCreatorIdea(ideaId: String): Result<Unit> = runCatching {
         require(ideaId.isNotBlank()) { "Idea ID must not be blank" }
         localStore.deleteCreatorIdea(ideaId)
+    }
+
+    suspend fun saveMeetingNote(note: MeetingCallNote): Result<Unit> = runCatching {
+        require(note.title.isNotBlank() || note.summary.isNotBlank()) {
+            "Note content must not be empty"
+        }
+        localStore.saveMeetingNote(note)
+    }
+
+    suspend fun deleteMeetingNote(noteId: String): Result<Unit> = runCatching {
+        require(noteId.isNotBlank()) { "Meeting note ID must not be blank" }
+        localStore.deleteMeetingNote(noteId)
     }
 
     suspend fun clearAllUserData(): Result<Unit> = runCatching {

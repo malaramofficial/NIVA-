@@ -3,6 +3,9 @@ package com.example.data.repository
 import android.util.Log
 import com.example.data.model.AiEngineMode
 import com.example.data.model.GeneratedIdeaDraft
+import com.example.data.model.MarketHeadline
+import com.example.data.model.MeetingCallNote
+import com.example.data.model.PreMarketBrief
 import com.example.data.model.ProactiveTopic
 import com.example.data.model.ResearchReport
 import com.example.data.remote.GeminiRestClient
@@ -87,6 +90,49 @@ class NivaAiRepository(
                 }
             )
             put("required", JSONArray(listOf("summary", "keyPoints", "risksAndLimitations", "alternatives")))
+        }
+    }
+
+    private val meetingNoteSchema by lazy {
+        JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put("title", JSONObject().put("type", "STRING"))
+                    put("category", JSONObject().put("type", "STRING"))
+                    put("summary", JSONObject().put("type", "STRING"))
+                    put("budget", JSONObject().put("type", "STRING"))
+                    put("deadline", JSONObject().put("type", "STRING"))
+                    put("deliverables", JSONObject().put("type", "STRING"))
+                    put(
+                        "actionItems",
+                        JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
+                    )
+                }
+            )
+            put("required", JSONArray(listOf("title", "category", "summary", "budget", "deadline", "deliverables", "actionItems")))
+        }
+    }
+
+    private val preMarketSchema by lazy {
+        JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put("aiSummary", JSONObject().put("type", "STRING"))
+                    put(
+                        "themes",
+                        JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
+                    )
+                    put(
+                        "watchpoints",
+                        JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
+                    )
+                }
+            )
+            put("required", JSONArray(listOf("aiSummary", "themes", "watchpoints")))
         }
     }
 
@@ -628,6 +674,268 @@ class NivaAiRepository(
         }
     }
 
+    suspend fun generateDailyVoicePlan(
+        openTasks: List<String>,
+        memories: List<String>,
+        recentMeetingSummaries: List<String>,
+        localTime: String,
+        engineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK,
+        webhookUrl: String = "",
+        sessionId: String = ""
+    ): Result<String> {
+        val prompt = buildString {
+            appendLine("Create a crisp, energetic, spoken Hindi/Hinglish Daily Plan Briefing for the user.")
+            appendLine("Local time: $localTime")
+            if (openTasks.isNotEmpty()) {
+                appendLine("Open Tasks (${openTasks.size}): ${openTasks.take(10).joinToString("; ")}")
+            } else {
+                appendLine("Open Tasks: None yet.")
+            }
+            if (recentMeetingSummaries.isNotEmpty()) {
+                appendLine("Recent Call/Meeting Notes: ${recentMeetingSummaries.take(3).joinToString(" | ")}")
+            }
+            if (memories.isNotEmpty()) {
+                appendLine("Personal focus/memories: ${memories.take(6).joinToString("; ")}")
+            }
+            appendLine("Format as 3-5 warm spoken sentences in natural Hindi (no markdown stars/hashes) prioritizing the top 1-3 actions for today.")
+        }
+
+        return try {
+            val reply = requestTextFromAi(
+                prompt = prompt,
+                mode = "daily_voice_plan",
+                engineMode = engineMode,
+                webhookUrl = webhookUrl,
+                sessionId = sessionId,
+                memories = memories,
+                openTasks = openTasks,
+                localTime = localTime
+            ) ?: buildLocalDailyPlanFallback(openTasks, recentMeetingSummaries, memories)
+            Result.success(reply.trim())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Daily voice plan falling back to local summary", e)
+            Result.success(buildLocalDailyPlanFallback(openTasks, recentMeetingSummaries, memories))
+        }
+    }
+
+    suspend fun extractMeetingCallNotes(
+        rawNotes: String,
+        categoryHint: String,
+        engineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK,
+        webhookUrl: String = "",
+        sessionId: String = ""
+    ): Result<MeetingCallNote> {
+        val clean = rawNotes.trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("कृपया कॉल या मीटिंग की बातचीत लिखें या बोलें।"))
+
+        val prompt = """
+            Analyze the following call/meeting conversation notes and extract structured executive details.
+            Preferred category: "$categoryHint"
+            Match Hindi/Hinglish/English naturally. If a field like budget or deadline is not mentioned, return "उल्लेख नहीं" (Not mentioned).
+            Notes:
+            "$clean"
+
+            Respond strictly as JSON with keys: title, category, summary, budget, deadline, deliverables, actionItems (array of 2-6 concrete next-step tasks).
+        """.trimIndent()
+
+        return try {
+            val json = requestJsonFromAi(
+                prompt = prompt,
+                mode = "meeting_call_notes",
+                schema = meetingNoteSchema,
+                engineMode = engineMode,
+                webhookUrl = webhookUrl,
+                sessionId = sessionId,
+                parseFallback = { raw -> parseMeetingNoteJson(raw, clean, categoryHint) }
+            )
+            val note = jsonToMeetingCallNote(json, clean, categoryHint)
+            Result.success(note)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("Call/Meeting notes extraction timed out."))
+        } catch (e: Exception) {
+            Log.e(TAG, "Meeting notes extraction failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun generatePreMarketBrief(
+        headlines: List<MarketHeadline>,
+        fetchedAtLabel: String,
+        engineMode: AiEngineMode = AiEngineMode.N8N_WEBHOOK,
+        webhookUrl: String = "",
+        sessionId: String = ""
+    ): Result<PreMarketBrief> {
+        if (headlines.isEmpty()) {
+            return Result.failure(IllegalStateException("कोई लाइव मार्केट समाचार उपलब्ध नहीं हुआ।"))
+        }
+
+        val headlinesText = headlines.take(8).mapIndexed { i, h ->
+            "${i + 1}. ${h.title} (${h.source})"
+        }.joinToString("\n")
+
+        val prompt = """
+            You are preparing a Pre-Market / Business News Briefing strictly grounded in these LIVE headlines (DO NOT invent stock prices, index numbers, or external facts not in the headlines):
+            $headlinesText
+
+            Summarize the key market mood in natural Hindi/Hinglish:
+            - aiSummary: 2-3 clear sentences summarizing today's live business news mood
+            - themes: 3 concise key sector/news themes from these headlines
+            - watchpoints: 2-3 objective points to watch today based only on these headlines
+
+            Respond strictly as JSON: {"aiSummary": "...", "themes": ["..."], "watchpoints": ["..."]}
+        """.trimIndent()
+
+        return try {
+            val json = runCatching {
+                requestJsonFromAi(
+                    prompt = prompt,
+                    mode = "pre_market_brief",
+                    schema = preMarketSchema,
+                    engineMode = engineMode,
+                    webhookUrl = webhookUrl,
+                    sessionId = sessionId,
+                    parseFallback = { raw -> parsePreMarketJson(raw, headlines) }
+                )
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                buildLocalPreMarketFallbackJson(headlines)
+            }
+
+            val brief = jsonToPreMarketBrief(json, headlines, fetchedAtLabel)
+            Result.success(brief)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Pre-market brief failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun requestTextFromAi(
+        prompt: String,
+        mode: String,
+        engineMode: AiEngineMode,
+        webhookUrl: String,
+        sessionId: String,
+        memories: List<String>,
+        openTasks: List<String>,
+        localTime: String
+    ): String? {
+        if (engineMode != AiEngineMode.GEMINI && webhookUrl.isNotBlank()) {
+            val webhookReply = runCatching {
+                withTimeout(30_000L) {
+                    webhookClient.sendRequest(
+                        webhookUrl = webhookUrl,
+                        message = prompt,
+                        sessionId = sessionId,
+                        mode = mode,
+                        recentConversation = emptyList(),
+                        memories = memories,
+                        openTasks = openTasks,
+                        localTime = localTime
+                    ).getOrNull()
+                }
+            }.getOrNull()
+            if (!webhookReply.isNullOrBlank()) return webhookReply
+        }
+        if (geminiClient.isConfigured) {
+            return withTimeout(40_000L) {
+                geminiClient.generateText(
+                    prompt = prompt,
+                    systemInstruction = chatSystemInstruction
+                ).getOrNull()
+            }
+        }
+        return null
+    }
+
+    private suspend fun requestJsonFromAi(
+        prompt: String,
+        mode: String,
+        schema: JSONObject,
+        engineMode: AiEngineMode,
+        webhookUrl: String,
+        sessionId: String,
+        parseFallback: (String) -> JSONObject
+    ): JSONObject {
+        if (engineMode != AiEngineMode.N8N_WEBHOOK && geminiClient.isConfigured) {
+            return withTimeout(50_000L) {
+                geminiClient.generateJson(prompt = prompt, responseSchema = schema).getOrThrow()
+            }
+        }
+        if (webhookUrl.isNotBlank()) {
+            val rawWebhook = runCatching {
+                withTimeout(45_000L) {
+                    webhookClient.sendRequest(
+                        webhookUrl = webhookUrl,
+                        message = prompt,
+                        sessionId = sessionId,
+                        mode = mode,
+                        recentConversation = emptyList(),
+                        memories = emptyList(),
+                        openTasks = emptyList(),
+                        localTime = ""
+                    ).getOrThrow()
+                }
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                if (geminiClient.isConfigured) null else throw err
+            }
+            if (rawWebhook != null) {
+                return parseFallback(rawWebhook)
+            }
+        }
+        if (geminiClient.isConfigured) {
+            return withTimeout(50_000L) {
+                geminiClient.generateJson(prompt = prompt, responseSchema = schema).getOrThrow()
+            }
+        }
+        throw IllegalStateException("AI विश्लेषण के लिए n8n Webhook URL या AI Studio Secrets में GEMINI_API_KEY सेट करें।")
+    }
+
+    private fun buildLocalDailyPlanFallback(
+        openTasks: List<String>,
+        recentMeetingSummaries: List<String>,
+        memories: List<String>
+    ): String = buildString {
+        append("सुप्रभात! मैं निवा हूँ, आज का आपका डेली प्लान तैयार है। ")
+        if (openTasks.isNotEmpty()) {
+            append("आपके ${openTasks.size} काम बाकी हैं। सबसे पहले ")
+            append(openTasks.take(3).joinToString(", फिर "))
+            append(" पूरा करें। ")
+        } else {
+            append("आज अभी कोई पेंडिंग टास्क नहीं है, तो आज का सबसे जरूरी लक्ष्य तय करके शुरू करें। ")
+        }
+        if (recentMeetingSummaries.isNotEmpty()) {
+            append("कॉल और मीटिंग अपडेट: ${recentMeetingSummaries.first().take(120)}। ")
+        } else if (memories.isNotEmpty()) {
+            append("याद रखें: ${memories.first().take(100)}।")
+        }
+    }.trim()
+
+    private fun buildLocalPreMarketFallbackJson(headlines: List<MarketHeadline>): JSONObject {
+        return JSONObject().apply {
+            put(
+                "aiSummary",
+                "ताज़ा बिज़नेस और मार्केट सुर्खियाँ लोड हो गई हैं। मुख्य खबर: ${headlines.first().title}"
+            )
+            put("themes", JSONArray(headlines.take(3).map { "${it.source}: ${it.title.take(70)}" }))
+            put(
+                "watchpoints",
+                JSONArray(
+                    listOf(
+                        "ऊपर दी गई ताज़ा खबरों से संबंधित सेक्टर और घोषणाओं पर नज़र रखें।",
+                        "AI इंजन कनेक्ट होने पर गहन Pre-Market सारांश भी प्राप्त होगा।"
+                    )
+                )
+            )
+        }
+    }
+
     private fun rawSummaryFallback(json: JSONObject): String =
         json.optString("output").ifBlank { json.toString() }
 
@@ -667,7 +975,95 @@ class NivaAiRepository(
         appendLine("User message: $userMessage")
     }
 
-    private companion object {
-        const val TAG = "NivaAiRepository"
+    companion object {
+        private const val TAG = "NivaAiRepository"
+
+        fun parseMeetingNoteJson(raw: String, rawInput: String, categoryHint: String): JSONObject {
+            val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                runCatching {
+                    val json = JSONObject(cleaned.substring(start, end + 1))
+                    if (json.has("summary") || json.has("title")) return json
+                }
+            }
+            val lines = raw.lines().map { it.trim().trimStart('-', '*', '•', ' ') }.filter { it.isNotEmpty() }
+            return JSONObject().apply {
+                put("title", lines.firstOrNull()?.take(70) ?: "$categoryHint Note")
+                put("category", categoryHint)
+                put("summary", raw.trim().take(400))
+                put("budget", "उल्लेख नहीं")
+                put("deadline", "उल्लेख नहीं")
+                put("deliverables", rawInput.trim().take(200))
+                put("actionItems", JSONArray(lines.drop(1).take(4).ifEmpty { listOf(rawInput.trim().take(120)) }))
+            }
+        }
+
+        fun jsonToMeetingCallNote(json: JSONObject, rawInput: String, categoryHint: String): MeetingCallNote {
+            val actionArr = json.optJSONArray("actionItems")
+            val actions = if (actionArr != null) {
+                (0 until actionArr.length()).mapNotNull { idx ->
+                    actionArr.optString(idx).trim().takeIf { it.isNotEmpty() }
+                }
+            } else {
+                emptyList()
+            }
+            return MeetingCallNote(
+                title = json.optString("title").trim().ifEmpty { "$categoryHint Note" },
+                category = json.optString("category").trim().ifEmpty { categoryHint },
+                summary = json.optString("summary").trim().ifEmpty { rawInput.take(240) },
+                budget = json.optString("budget").trim().ifEmpty { "उल्लेख नहीं" },
+                deadline = json.optString("deadline").trim().ifEmpty { "उल्लेख नहीं" },
+                deliverables = json.optString("deliverables").trim().ifEmpty { "उल्लेख नहीं" },
+                actionItems = actions,
+                rawInput = rawInput
+            )
+        }
+
+        fun parsePreMarketJson(raw: String, headlines: List<MarketHeadline>): JSONObject {
+            val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                runCatching {
+                    val json = JSONObject(cleaned.substring(start, end + 1))
+                    if (json.has("aiSummary") || json.has("themes")) return json
+                }
+            }
+            return JSONObject().apply {
+                put("aiSummary", raw.trim().take(500).ifEmpty { headlines.firstOrNull()?.title.orEmpty() })
+                put("themes", JSONArray(headlines.take(3).map { it.title.take(70) }))
+                put("watchpoints", JSONArray(listOf("ताज़ा खबरों पर आधारित प्रमुख घटनाक्रम पर नज़र रखें।")))
+            }
+        }
+
+        fun jsonToPreMarketBrief(
+            json: JSONObject,
+            headlines: List<MarketHeadline>,
+            fetchedAtLabel: String
+        ): PreMarketBrief {
+            val themesArr = json.optJSONArray("themes")
+            val themes = if (themesArr != null) {
+                (0 until themesArr.length()).mapNotNull { themesArr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+            } else {
+                emptyList()
+            }
+            val watchArr = json.optJSONArray("watchpoints")
+            val watchpoints = if (watchArr != null) {
+                (0 until watchArr.length()).mapNotNull { watchArr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+            } else {
+                emptyList()
+            }
+            return PreMarketBrief(
+                fetchedAtLabel = fetchedAtLabel,
+                aiSummary = json.optString("aiSummary").trim().ifEmpty {
+                    headlines.firstOrNull()?.title ?: "ताज़ा मार्केट अपडेट तैयार है।"
+                },
+                themes = themes,
+                watchpoints = watchpoints,
+                headlines = headlines
+            )
+        }
     }
 }

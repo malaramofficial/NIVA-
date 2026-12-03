@@ -6,15 +6,19 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.AiEngineMode
 import com.example.data.model.CompanionPresence
 import com.example.data.model.CompanionSettings
+import com.example.data.model.CreatorGoal
 import com.example.data.model.CreatorIdea
+import com.example.data.model.MeetingCallNote
 import com.example.data.model.NivaMemory
 import com.example.data.model.NivaMessage
 import com.example.data.model.NivaTask
+import com.example.data.model.PreMarketBrief
 import com.example.data.model.ProactiveTopic
 import com.example.data.model.ResearchReport
 import com.example.data.model.UiState
 import com.example.data.model.VoiceEngineMode
 import com.example.data.preferences.CompanionPreferences
+import com.example.data.remote.MarketNewsFetcher
 import com.example.data.remote.NivaContextTurn
 import com.example.data.repository.ChatStreamEvent
 import com.example.data.repository.NivaAiRepository
@@ -23,6 +27,7 @@ import com.example.control.DeviceCommand
 import com.example.control.NivaAccessibilityService
 import com.example.control.NivaAiCursorRouter
 import com.example.control.NivaDeviceController
+import com.example.notifications.MorningBriefScheduler
 import com.example.notifications.NivaNotificationHelper
 import com.example.voice.KokoroDownloadState
 import com.example.voice.NivaVoiceManager
@@ -52,7 +57,9 @@ class NivaViewModel(
     private val prefs: CompanionPreferences,
     private val voiceManager: NivaVoiceManager,
     private val notificationHelper: NivaNotificationHelper,
-    private val deviceController: NivaDeviceController
+    private val deviceController: NivaDeviceController,
+    private val morningScheduler: MorningBriefScheduler,
+    private val marketNewsFetcher: MarketNewsFetcher = MarketNewsFetcher()
 ) : ViewModel() {
 
     val settings: StateFlow<CompanionSettings> = prefs.settingsFlow
@@ -98,6 +105,15 @@ class NivaViewModel(
             initialValue = UiState.Loading
         )
 
+    val meetingNotesState: StateFlow<UiState<List<MeetingCallNote>>> = dataRepo.observeMeetingNotes()
+        .map<List<MeetingCallNote>, UiState<List<MeetingCallNote>>> { UiState.Success(it) }
+        .catch { error -> emit(unwrapDataError("observeMeetingNotes", error)) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
     private val _isChatBusy = MutableStateFlow(false)
     val isChatBusy: StateFlow<Boolean> = _isChatBusy.asStateFlow()
 
@@ -124,6 +140,18 @@ class NivaViewModel(
 
     private val _researchState = MutableStateFlow<UiState<ResearchReport?>?>(null)
     val researchState: StateFlow<UiState<ResearchReport?>?> = _researchState.asStateFlow()
+
+    private val _isExtractingMeetingNote = MutableStateFlow(false)
+    val isExtractingMeetingNote: StateFlow<Boolean> = _isExtractingMeetingNote.asStateFlow()
+
+    private val _isGeneratingMorningBrief = MutableStateFlow(false)
+    val isGeneratingMorningBrief: StateFlow<Boolean> = _isGeneratingMorningBrief.asStateFlow()
+
+    private val _morningBriefText = MutableStateFlow<String?>(null)
+    val morningBriefText: StateFlow<String?> = _morningBriefText.asStateFlow()
+
+    private val _preMarketBriefState = MutableStateFlow<UiState<PreMarketBrief?>?>(null)
+    val preMarketBriefState: StateFlow<UiState<PreMarketBrief?>?> = _preMarketBriefState.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -321,6 +349,18 @@ class NivaViewModel(
 
             try {
                 val currentSettings = settings.value
+                val lowerText = text.lowercase(Locale.ROOT)
+                if (isDailyPlanVoiceTrigger(lowerText)) {
+                    _streamingReply.value = null
+                    runDailyVoicePlanInternal(alsoLogInChat = true, speakAloud = true)
+                    return@launch
+                }
+                if (isPreMarketBriefTrigger(lowerText)) {
+                    _streamingReply.value = null
+                    runPreMarketBriefInternal(alsoLogInChat = true, speakAloud = currentSettings.voiceRepliesEnabled)
+                    return@launch
+                }
+
                 val recentHistory = buildRecentConversation()
                 val instantCmd = deviceController.detectCommand(text)
                 val routedResult = if (instantCmd == null) {
@@ -627,6 +667,243 @@ class NivaViewModel(
         }
     }
 
+    fun updateMorningSchedule(enabled: Boolean, hour: Int, minute: Int) {
+        viewModelScope.launch {
+            prefs.setMorningBriefSchedule(enabled, hour, minute)
+            if (enabled) {
+                morningScheduler.scheduleDaily(hour, minute)
+                val timeStr = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
+                _toastEvents.tryEmit("डेली वॉइस प्लान $timeStr बजे के लिए सेट हो गया")
+            } else {
+                morningScheduler.cancelDaily()
+                _toastEvents.tryEmit("डेली वॉइस प्लान शेड्यूल बंद किया गया")
+            }
+        }
+    }
+
+    fun speakDailyVoicePlan(alsoLogInChat: Boolean = false) {
+        if (_isGeneratingMorningBrief.value) return
+        viewModelScope.launch {
+            runDailyVoicePlanInternal(alsoLogInChat = alsoLogInChat, speakAloud = true)
+        }
+    }
+
+    private suspend fun runDailyVoicePlanInternal(alsoLogInChat: Boolean, speakAloud: Boolean) {
+        _isGeneratingMorningBrief.value = true
+        _companionStatusText.value = "आज का डेली प्लान तैयार कर रही हूँ…"
+        try {
+            val currentSettings = settings.value
+            val sid = currentSettings.sessionId.ifBlank { prefs.ensureSessionId() }
+            val recentNotes = ((meetingNotesState.value as? UiState.Success)?.data ?: emptyList())
+                .take(3)
+                .map { "${it.title}: ${it.summary}" }
+            val res = aiRepo.generateDailyVoicePlan(
+                openTasks = currentOpenTasksList().map { it.text },
+                memories = currentMemoriesList().map { it.text },
+                recentMeetingSummaries = recentNotes,
+                localTime = formattedLocalTime(),
+                engineMode = currentSettings.aiEngineMode,
+                webhookUrl = currentSettings.webhookUrl,
+                sessionId = sid
+            )
+            val planText = res.getOrNull() ?: return
+            _morningBriefText.value = planText
+            if (alsoLogInChat) {
+                dataRepo.addMessage(sender = "ai", text = planText, note = "NIVA · Daily Plan")
+            }
+            _companionStatusText.value = "आज का डेली प्लान सुना रही हूँ"
+            if (speakAloud) {
+                voiceManager.speak(
+                    text = planText,
+                    onError = { err -> _toastEvents.tryEmit(err) }
+                )
+            }
+        } finally {
+            _isGeneratingMorningBrief.value = false
+        }
+    }
+
+    fun extractAndSaveMeetingNote(rawText: String, categoryHint: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) {
+            _toastEvents.tryEmit("कृपया कॉल या मीटिंग का विवरण लिखें या बोलकर डालें।")
+            return
+        }
+        if (_isExtractingMeetingNote.value) return
+        viewModelScope.launch {
+            _isExtractingMeetingNote.value = true
+            try {
+                val currentSettings = settings.value
+                val sid = currentSettings.sessionId.ifBlank { prefs.ensureSessionId() }
+                val res = aiRepo.extractMeetingCallNotes(
+                    rawNotes = clean,
+                    categoryHint = categoryHint,
+                    engineMode = currentSettings.aiEngineMode,
+                    webhookUrl = currentSettings.webhookUrl,
+                    sessionId = sid
+                )
+                val note = res.getOrElse { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "नोट्स निकालने में समस्या आई")
+                    return@launch
+                }
+                val saved = dataRepo.saveMeetingNote(note)
+                if (saved.isSuccess) {
+                    _toastEvents.tryEmit("नोट्स सहेजे गए: ${note.title}")
+                    if (currentSettings.voiceRepliesEnabled) {
+                        voiceManager.speak(
+                            text = "${note.title} के नोट्स और ${note.actionItems.size} जरूरी काम निकाल लिए गए हैं।",
+                            onError = {}
+                        )
+                    }
+                } else {
+                    _toastEvents.tryEmit("नोट्स सेव नहीं हो सके")
+                }
+            } finally {
+                _isExtractingMeetingNote.value = false
+            }
+        }
+    }
+
+    fun addMeetingActionsToTasks(note: MeetingCallNote) {
+        viewModelScope.launch {
+            val items = note.actionItems.ifEmpty {
+                listOfNotNull(note.deliverables.takeIf { it.isNotBlank() && it != "उल्लेख नहीं" })
+            }
+            if (items.isEmpty()) {
+                _toastEvents.tryEmit("जोड़ने के लिए कोई Action Item नहीं मिला")
+                return@launch
+            }
+            var addedCount = 0
+            items.forEach { item ->
+                val reminderTag = note.deadline.takeIf { it.isNotBlank() && it != "उल्लेख नहीं" }.orEmpty()
+                if (dataRepo.addTask("[${note.category}] $item", reminderTag).isSuccess) {
+                    addedCount++
+                }
+            }
+            _toastEvents.tryEmit("$addedCount काम Tasks में जोड़ दिए गए")
+        }
+    }
+
+    fun deleteMeetingNote(noteId: String) {
+        viewModelScope.launch {
+            dataRepo.deleteMeetingNote(noteId)
+        }
+    }
+
+    fun dictateIntoField(onCaptured: (String) -> Unit) {
+        if (isListening.value) {
+            voiceManager.stopListening()
+            return
+        }
+        if (!voiceManager.isRecognitionAvailable()) {
+            _toastEvents.tryEmit("इस डिवाइस पर voice recognition उपलब्ध नहीं है।")
+            return
+        }
+        voiceManager.startListening(
+            onResult = { spoken -> onCaptured(spoken) },
+            onError = { err -> _toastEvents.tryEmit(err) },
+            silentOnTimeout = false
+        )
+    }
+
+    fun fetchPreMarketBrief(alsoLogInChat: Boolean = false) {
+        if (_preMarketBriefState.value is UiState.Loading) return
+        viewModelScope.launch {
+            runPreMarketBriefInternal(alsoLogInChat = alsoLogInChat, speakAloud = false)
+        }
+    }
+
+    private suspend fun runPreMarketBriefInternal(alsoLogInChat: Boolean, speakAloud: Boolean) {
+        _preMarketBriefState.value = UiState.Loading
+        _companionStatusText.value = "लाइव Pre-Market खबरें ला रही हूँ…"
+        val currentSettings = settings.value
+        val sid = currentSettings.sessionId.ifBlank { prefs.ensureSessionId() }
+
+        val headlinesResult = marketNewsFetcher.fetchLiveMarketHeadlines(limit = 8)
+        val headlines = headlinesResult.getOrElse { err ->
+            val msg = err.localizedMessage ?: "लाइव मार्केट खबरें लोड नहीं हो सकीं।"
+            _preMarketBriefState.value = UiState.Error(msg)
+            if (alsoLogInChat) {
+                dataRepo.addMessage(sender = "ai", text = msg, note = "Market News Error")
+            }
+            _toastEvents.tryEmit(msg)
+            return
+        }
+
+        val briefResult = aiRepo.generatePreMarketBrief(
+            headlines = headlines,
+            fetchedAtLabel = formattedLocalTime(),
+            engineMode = currentSettings.aiEngineMode,
+            webhookUrl = currentSettings.webhookUrl,
+            sessionId = sid
+        )
+        briefResult.fold(
+            onSuccess = { brief ->
+                _preMarketBriefState.value = UiState.Success(brief)
+                if (alsoLogInChat) {
+                    val chatMsg = buildString {
+                        appendLine("📈 लाइव Pre-Market रिपोर्ट (${brief.fetchedAtLabel}):")
+                        appendLine(brief.aiSummary)
+                        if (brief.themes.isNotEmpty()) {
+                            appendLine()
+                            brief.themes.take(3).forEach { appendLine("• $it") }
+                        }
+                        append("\n(${brief.disclaimer})")
+                    }.trim()
+                    dataRepo.addMessage(sender = "ai", text = chatMsg, note = "NIVA · Live Market Brief")
+                }
+                if (speakAloud) {
+                    voiceManager.speak(text = brief.aiSummary, onError = {})
+                }
+                _companionStatusText.value = "Pre-Market रिपोर्ट तैयार है"
+            },
+            onFailure = { err ->
+                val msg = err.localizedMessage ?: "Pre-Market रिपोर्ट तैयार नहीं हो सकी।"
+                _preMarketBriefState.value = UiState.Error(msg)
+                _toastEvents.tryEmit(msg)
+            }
+        )
+    }
+
+    fun updateCreatorGoal(goal: CreatorGoal) {
+        viewModelScope.launch {
+            prefs.setCreatorGoal(goal)
+            _toastEvents.tryEmit("Creator लक्ष्य अपडेट हो गया")
+        }
+    }
+
+    fun addCreatorIdeaAsTask(idea: CreatorIdea) {
+        viewModelScope.launch {
+            val res = dataRepo.addTask(
+                text = "वीडियो बनाएं: ${idea.title}",
+                reminder = "Creator Studio"
+            )
+            if (res.isSuccess) {
+                _toastEvents.tryEmit("आइडिया Tasks में जुड़ गया")
+            } else {
+                _toastEvents.tryEmit("Task जोड़ने में समस्या आई")
+            }
+        }
+    }
+
+    private fun isDailyPlanVoiceTrigger(lower: String): Boolean {
+        val mentionsApp = lower.contains("chrome") || lower.contains("youtube") || lower.contains("browser")
+        if (mentionsApp) return false
+        return listOf(
+            "आज का प्लान सुन", "सुबह का प्लान", "मेरा प्लान सुना", "daily plan सुना",
+            "daily brief", "morning plan", "aaj ka plan sun", "aaj ka poora plan"
+        ).any { lower.contains(it) }
+    }
+
+    private fun isPreMarketBriefTrigger(lower: String): Boolean {
+        val mentionsBrowser = lower.contains("chrome") || lower.contains("browser") || lower.contains("ब्राउज़र")
+        if (mentionsBrowser) return false
+        return listOf(
+            "pre-market", "pre market", "प्री-मार्केट", "मार्केट रिपोर्ट",
+            "stocks की रिपोर्ट", "स्टॉक्स रिपोर्ट", "market khulne"
+        ).any { lower.contains(it) }
+    }
+
     fun setVoiceRepliesEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefs.setVoiceRepliesEnabled(enabled)
@@ -753,6 +1030,8 @@ class NivaViewModel(
             val res = dataRepo.clearAllUserData()
             if (res.isSuccess) {
                 _researchState.value = null
+                _morningBriefText.value = null
+                _preMarketBriefState.value = null
                 _activeProactiveTopic.value = null
                 _awaitingVoiceReply.value = false
                 _micPermissionNeededForAutoListen.value = false

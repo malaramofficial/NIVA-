@@ -69,6 +69,7 @@ import com.example.data.model.UiState
 import com.example.data.preferences.CompanionPreferences
 import com.example.data.repository.NivaAiRepository
 import com.example.data.repository.NivaDataRepository
+import com.example.notifications.MorningBriefScheduler
 import com.example.notifications.NivaNotificationHelper
 import com.example.ui.components.NivaMiniOrb
 import com.example.ui.components.cosmicBackground
@@ -114,7 +115,10 @@ private val RailNavItems = PrimaryBottomNavItems + listOf(
 )
 
 @Composable
-fun AppContent() {
+fun AppContent(
+    launchAction: String? = null,
+    onLaunchActionConsumed: () -> Unit = {}
+) {
     val viewModel: NivaViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -127,7 +131,8 @@ fun AppContent() {
                     prefs = CompanionPreferences(app),
                     voiceManager = NivaVoiceManager(app),
                     notificationHelper = NivaNotificationHelper(app),
-                    deviceController = NivaDeviceController(app)
+                    deviceController = NivaDeviceController(app),
+                    morningScheduler = MorningBriefScheduler(app)
                 )
             }
         }
@@ -154,6 +159,11 @@ fun AppContent() {
     val micPermissionNeededForAutoListen by viewModel.micPermissionNeededForAutoListen.collectAsStateWithLifecycle()
     val isGeneratingIdeas by viewModel.isGeneratingIdeas.collectAsStateWithLifecycle()
     val researchState by viewModel.researchState.collectAsStateWithLifecycle()
+    val meetingNotesState by viewModel.meetingNotesState.collectAsStateWithLifecycle()
+    val isExtractingMeetingNote by viewModel.isExtractingMeetingNote.collectAsStateWithLifecycle()
+    val isGeneratingMorningBrief by viewModel.isGeneratingMorningBrief.collectAsStateWithLifecycle()
+    val morningBriefText by viewModel.morningBriefText.collectAsStateWithLifecycle()
+    val preMarketBriefState by viewModel.preMarketBriefState.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
     val isAutomating by viewModel.isAutomating.collectAsStateWithLifecycle()
     val automationStatus by viewModel.automationStatus.collectAsStateWithLifecycle()
@@ -167,6 +177,13 @@ fun AppContent() {
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(launchAction) {
+        if (launchAction == NivaNotificationHelper.LAUNCH_SPEAK_DAILY_PLAN) {
+            viewModel.speakDailyVoicePlan(alsoLogInChat = true)
+            onLaunchActionConsumed()
         }
     }
 
@@ -355,9 +372,12 @@ fun AppContent() {
                         composable(NivaRoutes.CREATOR) {
                             CreatorStudioScreen(
                                 ideasState = creatorIdeasState,
+                                creatorGoal = settings.creatorGoal,
                                 isGenerating = isGeneratingIdeas,
                                 onGenerateIdeas = viewModel::generateCreatorIdeas,
                                 onDeleteIdea = viewModel::deleteCreatorIdea,
+                                onAddIdeaToTasks = viewModel::addCreatorIdeaAsTask,
+                                onUpdateCreatorGoal = viewModel::updateCreatorGoal,
                                 onCopied = viewModel::notifyToast
                             )
                         }
@@ -365,6 +385,24 @@ fun AppContent() {
                             BriefingScreen(
                                 openTasks = openTasks,
                                 memoriesCount = memories.size,
+                                morningBriefEnabled = settings.morningBriefEnabled,
+                                morningBriefHour = settings.morningBriefHour,
+                                morningBriefMinute = settings.morningBriefMinute,
+                                morningBriefText = morningBriefText,
+                                isGeneratingMorningBrief = isGeneratingMorningBrief,
+                                meetingNotesState = meetingNotesState,
+                                isExtractingMeetingNote = isExtractingMeetingNote,
+                                isListening = isListening,
+                                preMarketBriefState = preMarketBriefState,
+                                onUpdateMorningSchedule = viewModel::updateMorningSchedule,
+                                onSpeakDailyPlanNow = { viewModel.speakDailyVoicePlan(alsoLogInChat = false) },
+                                onDictateIntoField = viewModel::dictateIntoField,
+                                onExtractAndSaveMeetingNote = viewModel::extractAndSaveMeetingNote,
+                                onAddMeetingActionsToTasks = viewModel::addMeetingActionsToTasks,
+                                onDeleteMeetingNote = viewModel::deleteMeetingNote,
+                                onFetchPreMarketBrief = { viewModel.fetchPreMarketBrief(alsoLogInChat = false) },
+                                onSpeakText = viewModel::speakMessage,
+                                onNotifyToast = viewModel::notifyToast,
                                 onOpenTasks = { navigateTopLevel(NivaRoutes.TASKS) },
                                 onOpenResearch = { navController.navigate(NivaRoutes.RESEARCH) },
                                 onOpenSettings = { navController.navigate(NivaRoutes.SETTINGS) }

@@ -22,10 +22,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.NivaBgDeep
+import com.example.ui.theme.NivaCyan
 import com.example.ui.theme.NivaGreen
 import com.example.ui.theme.NivaLine
 import com.example.ui.theme.NivaPanel
@@ -33,15 +36,40 @@ import com.example.ui.theme.NivaPanelElevated
 import com.example.ui.theme.NivaVioletDeep
 
 @Composable
-fun Modifier.cosmicBackground(): Modifier = this.background(
-    brush = Brush.verticalGradient(
-        colors = listOf(
-            NivaVioletDeep.copy(alpha = 0.24f),
-            NivaBgDeep,
-            NivaBgDeep
+fun Modifier.cosmicBackground(): Modifier = this
+    .background(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                NivaVioletDeep.copy(alpha = 0.24f),
+                NivaBgDeep,
+                NivaBgDeep
+            )
         )
     )
-)
+    .drawBehind {
+        val gridStep = 44.dp.toPx()
+        val lineColor = NivaCyan.copy(alpha = 0.035f)
+        var x = 0f
+        while (x < size.width) {
+            drawLine(
+                color = lineColor,
+                start = Offset(x, 0f),
+                end = Offset(x, size.height),
+                strokeWidth = 1f
+            )
+            x += gridStep
+        }
+        var y = 0f
+        while (y < size.height) {
+            drawLine(
+                color = lineColor,
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 1f
+            )
+            y += gridStep
+        }
+    }
 
 @Composable
 fun NivaGlassCard(

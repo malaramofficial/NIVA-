@@ -101,11 +101,12 @@ private data class QuickPromptItem(
 )
 
 private val QuickPrompts = listOf(
+    QuickPromptItem("☀ आज का प्लान सुनें", "आज का पूरा प्लान सुनाओ"),
+    QuickPromptItem("📈 Pre-Market Report", "आज की Pre-Market रिपोर्ट बताओ"),
     QuickPromptItem("🌐 Browser सर्च", "ब्राउज़र खोलकर आज का मौसम सर्च करो"),
     QuickPromptItem("⏰ 5:00 AM अलार्म", "सुबह 5:00 के लिए अलार्म लगाना है"),
     QuickPromptItem("▶ YouTube खोलो", "YouTube खोलो"),
     QuickPromptItem("✦ Idea", "आज के लिए एक क्रिएटर आइडिया बताओ"),
-    QuickPromptItem("☼ Plan my day", "मेरे लिए आज की योजना बनाओ"),
     QuickPromptItem("⌁ Save memory", "मेरी एक बात याद रखो: मैं NIVA बना रहा हूँ"),
     QuickPromptItem("⌕ Research", "एक रिसर्च टॉपिक समझाओ: AI एजेंट")
 )
@@ -238,7 +239,7 @@ fun ChatScreen(
                             isBusy -> "NIVA सोच रही है…"
                             isSpeaking -> "बोल रही हूँ…"
                             awaitingVoiceReply -> "जवाब सुनने को तैयार"
-                            else -> "Living Hologram · NIVA AI"
+                            else -> "HUD ONLINE · $openTasksCount Tasks Active"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (awaitingVoiceReply || isListening) NivaCyan else MaterialTheme.colorScheme.onSurfaceVariant
@@ -344,7 +345,7 @@ fun ChatScreen(
                                     isBusy -> "सोच रही हूँ" to NivaCyan
                                     awaitingVoiceReply -> "जवाब सुनने को तैयार" to NivaCyan
                                     presence == CompanionPresence.PROACTIVE -> "खुद बात शुरू की" to NivaCyan
-                                    else -> "जीवंत होलोग्राम" to NivaGreen
+                                    else -> "HUD · ONLINE" to NivaGreen
                                 }
                                 NivaStatusPill(
                                     text = pillText,

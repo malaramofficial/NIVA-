@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WbSunny
@@ -26,19 +24,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.MeetingCallNote
 import com.example.data.model.NivaTask
+import com.example.data.model.PreMarketBrief
+import com.example.data.model.UiState
+import com.example.ui.components.CallMeetingNotesCard
+import com.example.ui.components.MorningVoicePlanCard
 import com.example.ui.components.NivaGlassCard
 import com.example.ui.components.NivaSectionHeader
+import com.example.ui.components.PreMarketBriefCard
 import com.example.ui.theme.NivaAmber
 import com.example.ui.theme.NivaCyan
 import com.example.ui.theme.NivaGreen
 import com.example.ui.theme.NivaLine
-import com.example.ui.theme.NivaPink
 
 @Composable
 fun BriefingScreen(
     openTasks: List<NivaTask>,
     memoriesCount: Int,
+    morningBriefEnabled: Boolean,
+    morningBriefHour: Int,
+    morningBriefMinute: Int,
+    morningBriefText: String?,
+    isGeneratingMorningBrief: Boolean,
+    meetingNotesState: UiState<List<MeetingCallNote>>,
+    isExtractingMeetingNote: Boolean,
+    isListening: Boolean,
+    preMarketBriefState: UiState<PreMarketBrief?>?,
+    onUpdateMorningSchedule: (Boolean, Int, Int) -> Unit,
+    onSpeakDailyPlanNow: () -> Unit,
+    onDictateIntoField: ((String) -> Unit) -> Unit,
+    onExtractAndSaveMeetingNote: (String, String) -> Unit,
+    onAddMeetingActionsToTasks: (MeetingCallNote) -> Unit,
+    onDeleteMeetingNote: (String) -> Unit,
+    onFetchPreMarketBrief: () -> Unit,
+    onSpeakText: (String) -> Unit,
+    onNotifyToast: (String) -> Unit,
     onOpenTasks: () -> Unit,
     onOpenResearch: () -> Unit,
     onOpenSettings: () -> Unit
@@ -52,15 +73,15 @@ fun BriefingScreen(
     ) {
         item {
             NivaSectionHeader(
-                eyebrow = "YOUR DAY",
+                eyebrow = "COMMAND CENTER",
                 title = "Daily Briefing",
-                subtitle = "एक नज़र में आपका दिन"
+                subtitle = "सुबह का प्लान, कॉल नोट्स और प्री-मार्केट रिपोर्ट"
             )
         }
 
         item {
             NivaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Rounded.WbSunny,
@@ -70,16 +91,11 @@ fun BriefingScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "आज का इरादा",
+                            text = "लाइव स्टेटस",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    Text(
-                        text = "एक जरूरी काम चुनो और उसे पूरा करने पर ध्यान दो। NIVA को अपनी बातें और काम सहेजने के लिए इस्तेमाल करो।",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     Text(
                         text = "✦ आपके ${openTasks.size} खुले काम हैं · $memoriesCount सहेजे गए नोट्स",
                         style = MaterialTheme.typography.labelLarge,
@@ -90,52 +106,38 @@ fun BriefingScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                NivaGlassCard(modifier = Modifier.weight(1f)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = NivaCyan,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Focus tip",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "एक समय में एक काम—छोटे कदम भी गति बनाते हैं।",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+            MorningVoicePlanCard(
+                enabled = morningBriefEnabled,
+                hour = morningBriefHour,
+                minute = morningBriefMinute,
+                morningBriefText = morningBriefText,
+                isGenerating = isGeneratingMorningBrief,
+                onUpdateSchedule = onUpdateMorningSchedule,
+                onSpeakDailyPlanNow = onSpeakDailyPlanNow,
+                onNotifyToast = onNotifyToast
+            )
+        }
 
-                NivaGlassCard(modifier = Modifier.weight(1f)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = NivaPink,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Creator spark",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "आज कोई ऐसी छोटी घटना रिकॉर्ड करो, जो रोज़मर्रा में मजेदार लगती है।",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+        item {
+            CallMeetingNotesCard(
+                notesState = meetingNotesState,
+                isExtracting = isExtractingMeetingNote,
+                isListening = isListening,
+                onDictateText = onDictateIntoField,
+                onExtractAndSave = onExtractAndSaveMeetingNote,
+                onAddActionsToTasks = onAddMeetingActionsToTasks,
+                onSpeakSummary = onSpeakText,
+                onDeleteNote = onDeleteMeetingNote,
+                onNotifyToast = onNotifyToast
+            )
+        }
+
+        item {
+            PreMarketBriefCard(
+                briefState = preMarketBriefState,
+                onFetchBrief = onFetchPreMarketBrief,
+                onSpeakBrief = onSpeakText
+            )
         }
 
         item {
